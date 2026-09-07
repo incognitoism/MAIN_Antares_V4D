@@ -1,0 +1,75 @@
+# Degradation kinetics defaults (contract §7).
+# Mirrors vega4d.scenes.trajectories.DEFAULT_PARAMS (a unit test keeps them
+# in sync). Values here are deep-merged over the built-in defaults; the
+# campaign YAML's optional `degradation:` block is merged on top of this.
+schema_version: "0.1.0"
+
+r0_mm: 15.0        # nominal rebar radius, mm (contract §1)
+cover_mm: 35.0     # outer-bar cover to block face: 500 - 450 - 15 mm
+
+chloride:
+  # Fickian erfc ingress profile C(x,t) = Cs*erfc(x/(2*sqrt(D*t)))
+  # (Collepardi et al. 1972); initiation when C >= Ccrit at cover depth
+  # (Tuutti 1982 two-phase model).
+  D_ref_m2_s: 1.0e-12          # reference apparent diffusivity, m^2/s (§7)
+  D_range_m2_s: [2.0e-12, 2.0e-11]  # per-trajectory log-uniform sampling range;
+                               # aggressive (marine / de-icing-salt) end of the
+                               # measured 1e-13..1e-11 m^2/s spectrum so demo
+                               # spans (10 yr) show visible initiation.
+  Cs_range_pct: [1.0, 2.0]     # surface chloride content, % wt cement
+  Ccrit_pct: 0.4               # critical content, % wt cement (Tuutti 1982)
+  dry_factor: 0.2              # D multiplier at moisture_saturation = 0
+
+corrosion:
+  # Faraday's law: 11.6 um/yr radius loss per uA/cm^2 (Andrade & Alonso
+  # 2001); rust volume expansion 2-4x (Liu & Weyers 1998).
+  icorr_range_uA_cm2: [0.1, 10.0]   # log-uniform, contract §7 range
+  rv_range: [2.0, 4.0]              # rust/steel volume expansion ratio
+  n_bars_range: [3, 7]              # corroding outer bars per trajectory
+  band_half_mm_range: [100.0, 350.0]   # corroding z-band half-extent, mm
+  band_center_mm_range: [-300.0, 300.0]  # corroding z-band center, mm
+  max_init_frac: 0.6      # resample kinetics if t_init > frac * t_span
+  max_resample: 20        # bounded deterministic resampling attempts
+
+delamination:
+  # Onset when rust annulus thickness passes a hoop-stress proxy threshold;
+  # the critical expansive layer to crack cover is ~10-100 um
+  # (Liu & Weyers 1998). Lateral growth is logistic (Verhulst).
+  thickness_threshold_mm: 0.05
+  icorr_range_uA_cm2: [1.0, 10.0]   # log-uniform (upper decade: visible onset)
+  k_per_day_range: [0.002, 0.008]   # logistic rate, 1/day
+  L_max_mm_range: [250.0, 420.0]    # saturating lateral half-extent, mm
+  L0_mm: 20.0                       # lateral half-extent at onset, mm
+  slab_half_mm: 9.0                 # delamination half-thickness, mm
+  depth_mm_range: [30.0, 45.0]      # slab depth below the exposed face, mm
+  center_lateral_mm_range: [-100.0, 100.0]
+  min_half_mm: 5.0                  # omit the box below this half-extent
+  max_onset_frac: 0.7
+
+crack:
+  # Half-length: linear early phase -> logistic saturation (contract §7).
+  aperture_half_mm_range: [0.5, 2.0]   # half-aperture, mm (1-4 mm opening)
+  depth_half_mm_range: [50.0, 250.0]   # half-depth into the block, mm
+  L_max_mm_range: [150.0, 400.0]       # saturating half-length, mm
+  L0_mm: 5.0                           # half-length at t_start, mm
+  k_per_day_range: [0.002, 0.01]       # logistic rate, 1/day
+  t_start_frac_range: [0.0, 0.3]       # crack start time as fraction of span
+  center_mm_range: [-250.0, 250.0]
+  tilt_deg_max: 30.0                   # |rx|,|ry| tilt; rz uniform in [0,180)
+  min_half_mm: 2.0
+
+moisture:
+  # Sharp-front sorptivity, depth ~ sqrt(t) (Hall 1989); erfc front with
+  # relative saturation threshold. Capillary uptake is orders of magnitude
+  # faster than chloride diffusion.
+  D_range_m2_s: [5.0e-11, 1.0e-9]   # apparent moisture diffusivity, log-uniform
+  threshold: 0.5                    # relative saturation defining the front
+  min_depth_mm: 1.0                 # omit the wet box below this depth
+
+honeycomb:
+  # Casting defect, present from t=0, static (contract §7); optional slow
+  # secondary moisture ingress through the porous region.
+  half_mm_range: [60.0, 180.0]      # semi-axes / half-extents, mm
+  center_mm_range: [-250.0, 250.0]
+  secondary_moisture_prob: 0.5
+  secondary_D_range_m2_s: [1.0e-11, 8.0e-11]

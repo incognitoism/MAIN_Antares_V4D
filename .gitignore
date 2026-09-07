@@ -1,0 +1,53 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+*.egg
+dist/
+build/
+pip-wheel-metadata/
+.venv/
+venv/
+.python-version
+.pytest_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# --- C++ / CMake (Geant4 app) ---
+sim/build/
+sim/build-tests/
+cmake-build-*/
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CTestTestfile.cmake
+Testing/
+compile_commands.json
+*.o
+*.a
+*.so
+*.dylib
+
+# --- Simulation data artifacts (regenerate via the pipeline) ---
+data/
+*.h5
+*.hdf5
+*.csv.gz
+
+# --- Docker build cache ---
+.buildx-cache/
+.docker-cache/
+
+# --- OS / editors ---
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp

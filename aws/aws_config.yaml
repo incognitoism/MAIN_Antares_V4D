@@ -1,0 +1,33 @@
+# AWS campaign configuration for Vega-4D.
+# Read by aws/submit_campaign.py and aws/fetch_results.py.
+# Copy/edit per campaign; every placeholder below must be replaced before a
+# real (non --dry-run) submission. See aws/README.md for the full walkthrough.
+schema_version: "0.1.0"
+
+region: us-east-1
+
+s3:
+  bucket: vega4d-campaigns        # must already exist and be in `region`
+  scenes_prefix: scenes           # scene JSONs   -> s3://<bucket>/scenes/<campaign>/
+  results_prefix: results        # hits + meta    -> s3://<bucket>/results/<campaign>/
+  campaigns_prefix: campaigns    # task manifests -> s3://<bucket>/campaigns/<campaign>/
+
+# Full ECR image URI (build + push instructions in docker/README.md).
+ecr_image: "123456789012.dkr.ecr.us-east-1.amazonaws.com/vega4d:latest"
+
+batch:
+  job_queue: vega4d-queue
+  job_definition: vega4d-sim      # registered (new revision) by submit_campaign.py
+  vcpus: 1                        # per array child; paper-1 baseline used 1 vCPU
+  memory_mib: 2048
+  retries: 2                      # re-run spot-interrupted / failed children
+  # Job role: lets the *container* read scenes and write results on S3
+  # (attach the S3 statements from aws/iam_policy_min.json). Required for real runs.
+  job_role_arn: "arn:aws:iam::123456789012:role/vega4d-batch-job-role"
+  # execution_role_arn: ""        # only needed for Fargate compute environments
+
+campaign:
+  name: campaign_demo
+  windows: 4                      # K windows per scene (exposure slices per time step)
+  muons_per_window: 20000         # N primaries per window
+  base_seed: 20260907             # per-task seed = base_seed + task_index (deterministic)

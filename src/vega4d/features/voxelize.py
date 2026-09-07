@@ -1,0 +1,228 @@
+"""Voxelised feature tensors (contract section 8) from one hits file.
+
+Stream 1 — scattering, float32 [9, 20, 20, 20], accumulated at the PoCA voxel
+(mean over the voxel's accepted events, except channel 8):
+
+    0 theta_x   1 theta_y   2 theta_total   3 dx   4 dy
+    5 delta_e   6 track_length_ratio (path/chord proxy)
+    7 primary edep summed over planes   8 raw event count
+
+Stream 2 — shower, float32 [40, 20, 20, 20]: per accepted event a 40-vector,
+mean-accumulated at the same PoCA voxel. Channel layout (0-based):
+
+    0..35   6 planes x [e- count, gamma count, e+ count,
+                        sum edep of secondaries, sigma_xy, sigma_t]
+            (plane p occupies channels 6p .. 6p+5)
+    36      total secondary edep over all planes (documented filler — the
+            contract enumerates only 39 channels for a 40-tensor; its literal
+            channel numbers "37 asymmetry, 38 edep ratio, 39 total count" are
+            honoured as 0-based indices below, leaving index 36 free)
+    37      shower asymmetry (upper - lower)/(upper + lower) secondary counts
+    38      secondary/primary edep ratio
+    39      total secondary count
+
+Conventions: sigma_xy = sqrt(var(x) + var(y)) and sigma_t = std(t), population
+(ddof=0) statistics over that event/plane's secondary hits, 0 when fewer than
+2 hits. Ratios with zero denominators are 0.
+
+Voxel mapping (contract section 1): i = floor((x + 500)/50), valid 0..19;
+x = -500 -> 0, x = +499.9 -> 19, x = +500 is OUTSIDE (right-open intervals).
+Flat index = i*400 + j*20 + k. Events whose PoCA falls outside the block are
+dropped and QC-counted.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+
+from .. import BLOCK_HALF_MM, VOXEL_MM, VOXEL_N, UPPER_PLANE_IDS
+from . import poca, tracks
+
+__all__ = [
+    "S1_CHANNELS",
+    "S2_CHANNELS",
+    "voxel_indices",
+    "featurize_window",
+]
+
+S1_CHANNELS = 9
+S2_CHANNELS = 40
+_N3 = VOXEL_N**3
+_SEC_PDGS = (11, 22, -11)  # per-plane count channel order: e-, gamma, e+
+
+
+def voxel_indices(pts: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Map points [n, 3] mm to flat voxel indices; returns (flat_idx, inside).
+
+    Voxel (i, j, k) covers the right-open cube [-500+50i, -450+50i) mm etc.
+    (contract section 1); ``flat = i*400 + j*20 + k``. ``inside`` is False for
+    any coordinate outside [-500, +500) — such events must be dropped.
+    """
+    pts = np.atleast_2d(np.asarray(pts, dtype=float))
+    ijk = np.floor((pts + BLOCK_HALF_MM) / VOXEL_MM).astype(np.int64)
+    inside = np.all((ijk >= 0) & (ijk < VOXEL_N), axis=1)
+    ijk_c = np.clip(ijk, 0, VOXEL_N - 1)
+    flat = ijk_c[:, 0] * VOXEL_N * VOXEL_N + ijk_c[:, 1] * VOXEL_N + ijk_c[:, 2]
+    return flat, inside
+
+
+def _mean_scatter(values: np.ndarray, flat: np.ndarray, counts: np.ndarray) -> np.ndarray:
+    """Mean-accumulate per-event channel values [n_ch, n_ev] onto voxels."""
+    n_ch = values.shape[0]
+    acc = np.zeros((n_ch, _N3))
+    for c in range(n_ch):
+        np.add.at(acc[c], flat, values[c])
+    with np.errstate(divide="ignore", invalid="ignore"):
+        acc = np.where(counts > 0, acc / counts, 0.0)
+    return acc
+
+
+def _line_point(a_x, a_y, b_x, b_y, z):
+    return np.stack([a_x + b_x * z, a_y + b_y * z, np.full_like(a_x, z)], axis=1)
+
+
+def _stream2_vectors(hits: pd.DataFrame, events: pd.DataFrame) -> np.ndarray:
+    """Per-event Stream 2 raw 40-vectors [40, n_ev] for the given fitted events."""
+    n_ev = len(events)
+    vec = np.zeros((S2_CHANNELS, n_ev))
+    ev_index = pd.Index(events["event_id"].to_numpy())
+
+    sec = hits[(hits["is_primary"] == 0) & hits["event_id"].isin(ev_index)]
+    upper_counts = np.zeros(n_ev)
+    lower_counts = np.zeros(n_ev)
+    sec_edep_total = np.zeros(n_ev)
+    sec_count_total = np.zeros(n_ev)
+
+    if not sec.empty:
+        for p in range(6):
+            sp = sec[sec["plane_id"] == p]
+            base = 6 * p
+            if sp.empty:
+                continue
+            g = sp.groupby("event_id")
+            # counts by species
+            for off, pdg_code in enumerate(_SEC_PDGS):
+                cnt = sp[sp["pdg"] == pdg_code].groupby("event_id").size()
+                cnt = cnt.reindex(ev_index, fill_value=0).to_numpy(dtype=float)
+                vec[base + off] = cnt
+            edep = g["edep_MeV"].sum().reindex(ev_index, fill_value=0.0).to_numpy()
+            vec[base + 3] = edep
+            # population spreads; 0 for < 2 hits
+            var_x = g["x_mm"].var(ddof=0).reindex(ev_index).to_numpy()
+            var_y = g["y_mm"].var(ddof=0).reindex(ev_index).to_numpy()
+            std_t = g["t_ns"].std(ddof=0).reindex(ev_index).to_numpy()
+            nhits = g.size().reindex(ev_index, fill_value=0).to_numpy()
+            sigma_xy = np.sqrt(np.nan_to_num(var_x) + np.nan_to_num(var_y))
+            sigma_t = np.nan_to_num(std_t)
+            vec[base + 4] = np.where(nhits >= 2, sigma_xy, 0.0)
+            vec[base + 5] = np.where(nhits >= 2, sigma_t, 0.0)
+
+            plane_counts = nhits.astype(float)
+            if p in UPPER_PLANE_IDS:
+                upper_counts += plane_counts
+            else:
+                lower_counts += plane_counts
+            sec_edep_total += edep
+            sec_count_total += plane_counts
+
+    tot = upper_counts + lower_counts
+    with np.errstate(divide="ignore", invalid="ignore"):
+        asym = np.where(tot > 0, (upper_counts - lower_counts) / tot, 0.0)
+    prim_edep = events["edep_primary_sum"].to_numpy()
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ratio = np.where(prim_edep > 0, sec_edep_total / prim_edep, 0.0)
+
+    vec[36] = sec_edep_total  # documented extra (see module docstring)
+    vec[37] = asym            # contract "37 shower asymmetry"
+    vec[38] = ratio           # contract "38 secondary/primary edep ratio"
+    vec[39] = sec_count_total # contract "39 total secondary count"
+    return vec
+
+
+def featurize_window(hits) -> tuple[np.ndarray, np.ndarray, dict]:
+    """Full window pipeline: hits (path or DataFrame) -> (s1, s2, qc).
+
+    Returns Stream 1 float32 [9,20,20,20], Stream 2 float32 [40,20,20,20] and
+    the QC dict (event bookkeeping per contract section 8).
+    """
+    df = tracks.load_hits(hits) if not isinstance(hits, pd.DataFrame) else hits
+    events, qc = tracks.fit_tracks(df)
+    qc = dict(qc)
+    qc.setdefault("n_poca_outside", 0)
+    qc.setdefault("n_parallel", 0)
+    qc["n_accepted"] = 0
+
+    s1 = np.zeros((S1_CHANNELS, VOXEL_N, VOXEL_N, VOXEL_N), dtype=np.float32)
+    s2 = np.zeros((S2_CHANNELS, VOXEL_N, VOXEL_N, VOXEL_N), dtype=np.float32)
+    if events.empty:
+        return s1, s2, qc
+
+    p_in = _line_point(
+        events["ax_in"].to_numpy(), events["ay_in"].to_numpy(),
+        events["bx_in"].to_numpy(), events["by_in"].to_numpy(), 0.0,
+    )
+    p_out = _line_point(
+        events["ax_out"].to_numpy(), events["ay_out"].to_numpy(),
+        events["bx_out"].to_numpy(), events["by_out"].to_numpy(), 0.0,
+    )
+    d_in = np.stack(
+        [events["bx_in"].to_numpy(), events["by_in"].to_numpy(),
+         np.ones(len(events))], axis=1,
+    )
+    d_out = np.stack(
+        [events["bx_out"].to_numpy(), events["by_out"].to_numpy(),
+         np.ones(len(events))], axis=1,
+    )
+    res = poca.poca_lines(p_in, d_in, p_out, d_out)
+    qc["n_parallel"] = int(res["parallel"].sum())
+
+    flat, inside = voxel_indices(res["poca"])
+    qc["n_poca_outside"] = int((~inside).sum())
+    if not np.any(inside):
+        return s1, s2, qc
+
+    acc_events = events.loc[inside].reset_index(drop=True)
+    flat = flat[inside]
+    pv = res["poca"][inside]
+    qc["n_accepted"] = int(len(acc_events))
+
+    # track_length_ratio: (entry->PoCA->exit path) / (entry->exit chord)
+    entry = _line_point(
+        acc_events["ax_in"].to_numpy(), acc_events["ay_in"].to_numpy(),
+        acc_events["bx_in"].to_numpy(), acc_events["by_in"].to_numpy(),
+        +BLOCK_HALF_MM,
+    )
+    exit_ = _line_point(
+        acc_events["ax_out"].to_numpy(), acc_events["ay_out"].to_numpy(),
+        acc_events["bx_out"].to_numpy(), acc_events["by_out"].to_numpy(),
+        -BLOCK_HALF_MM,
+    )
+    path = np.linalg.norm(pv - entry, axis=1) + np.linalg.norm(exit_ - pv, axis=1)
+    chord = np.linalg.norm(exit_ - entry, axis=1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        tlr = np.where(chord > 0, path / chord, 1.0)
+
+    counts = np.zeros(_N3)
+    np.add.at(counts, flat, 1.0)
+
+    s1_vals = np.stack(
+        [
+            acc_events["theta_x"].to_numpy(),
+            acc_events["theta_y"].to_numpy(),
+            acc_events["theta_total"].to_numpy(),
+            acc_events["dx"].to_numpy(),
+            acc_events["dy"].to_numpy(),
+            acc_events["delta_e"].to_numpy(),
+            tlr,
+            acc_events["edep_primary_sum"].to_numpy(),
+        ]
+    )
+    s1_mean = _mean_scatter(s1_vals, flat, counts)
+    s1_full = np.concatenate([s1_mean, counts[None, :]], axis=0)
+    s1 = s1_full.reshape(S1_CHANNELS, VOXEL_N, VOXEL_N, VOXEL_N).astype(np.float32)
+
+    s2_vals = _stream2_vectors(df, acc_events)
+    s2_mean = _mean_scatter(s2_vals, flat, counts)
+    s2 = s2_mean.reshape(S2_CHANNELS, VOXEL_N, VOXEL_N, VOXEL_N).astype(np.float32)
+    return s1, s2, qc

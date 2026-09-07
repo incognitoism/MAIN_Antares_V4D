@@ -1,0 +1,197 @@
+// main.cc — vega4d_sim
+//
+// Geant4 11.x batch application of the Vega-4D muon tomography workbench.
+// Reads a scene JSON (CONTRACTS.md §3), tracks cosmic muons (§5) through the
+// degraded concrete block (§1, §2) and writes the (track, plane) hits CSV +
+// meta sidecar (§6).
+//
+// CLI (contract §10):
+//   vega4d_sim --scene scene.json --out hits.csv.gz --nmuons N --seed S
+//              [--generator gaisser_plane|mono4gev_vertical]
+//              [--physics FTFP_BERT|QGSP_BERT]
+//
+// Batch mode only — no visualization, no interactive UI. Strictly serial for
+// deterministic, ordered output (same seed => same hits file).
+
+#include <climits>
+#include <cstdint>
+#include <cstdlib>
+#include <exception>
+#include <iostream>
+#include <string>
+
+#include "FTFP_BERT.hh"
+#include "G4RunManagerFactory.hh"
+#include "G4UImanager.hh"
+#include "G4VModularPhysicsList.hh"
+#include "QGSP_BERT.hh"
+#include "Randomize.hh"
+
+#include "ActionInitialization.hh"
+#include "DetectorConstruction.hh"
+#include "MuonSampler.hh"
+#include "SceneModel.hh"
+
+namespace {
+
+struct CliArgs {
+  std::string scene;
+  std::string out;
+  long long nmuons = -1;
+  std::uint64_t seed = 0;
+  bool seedSet = false;
+  std::string generator = "gaisser_plane";
+  std::string physics = "FTFP_BERT";
+};
+
+void printUsage(std::ostream& os) {
+  os << "usage: vega4d_sim --scene scene.json --out hits.csv.gz --nmuons N "
+        "--seed S\n"
+        "                  [--generator gaisser_plane|mono4gev_vertical]\n"
+        "                  [--physics FTFP_BERT|QGSP_BERT]\n"
+        "\n"
+        "Batch Geant4 engine of the Vega-4D workbench. Writes the contract §6\n"
+        "hits CSV (gzip) and its .meta.json sidecar.\n";
+}
+
+// Returns true on success; on failure prints the reason + usage and returns
+// false.
+bool parseCli(int argc, char** argv, CliArgs& args) {
+  auto need = [&](int i, const char* flag) -> const char* {
+    if (i + 1 >= argc) {
+      std::cerr << "error: missing value for " << flag << "\n";
+      return nullptr;
+    }
+    return argv[i + 1];
+  };
+
+  for (int i = 1; i < argc; ++i) {
+    const std::string a = argv[i];
+    const char* v = nullptr;
+    try {
+      if (a == "--help" || a == "-h") {
+        printUsage(std::cout);
+        std::exit(0);
+      } else if (a == "--scene") {
+        if ((v = need(i, "--scene")) == nullptr) return false;
+        args.scene = v;
+        ++i;
+      } else if (a == "--out") {
+        if ((v = need(i, "--out")) == nullptr) return false;
+        args.out = v;
+        ++i;
+      } else if (a == "--nmuons") {
+        if ((v = need(i, "--nmuons")) == nullptr) return false;
+        args.nmuons = std::stoll(v);
+        ++i;
+      } else if (a == "--seed") {
+        if ((v = need(i, "--seed")) == nullptr) return false;
+        args.seed = std::stoull(v);
+        args.seedSet = true;
+        ++i;
+      } else if (a == "--generator") {
+        if ((v = need(i, "--generator")) == nullptr) return false;
+        args.generator = v;
+        ++i;
+      } else if (a == "--physics") {
+        if ((v = need(i, "--physics")) == nullptr) return false;
+        args.physics = v;
+        ++i;
+      } else {
+        std::cerr << "error: unknown argument '" << a << "'\n";
+        return false;
+      }
+    } catch (const std::exception&) {
+      std::cerr << "error: cannot parse value for " << a << "\n";
+      return false;
+    }
+  }
+
+  if (args.scene.empty() || args.out.empty() || args.nmuons < 0 ||
+      !args.seedSet) {
+    std::cerr << "error: --scene, --out, --nmuons and --seed are required\n";
+    return false;
+  }
+  if (args.nmuons <= 0 || args.nmuons > INT_MAX) {
+    std::cerr << "error: --nmuons must be in [1, " << INT_MAX << "]\n";
+    return false;
+  }
+  if (args.physics != "FTFP_BERT" && args.physics != "QGSP_BERT") {
+    std::cerr << "error: --physics must be FTFP_BERT or QGSP_BERT\n";
+    return false;
+  }
+  return true;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  CliArgs args;
+  if (!parseCli(argc, argv, args)) {
+    printUsage(std::cerr);
+    return 1;
+  }
+
+  // Generator mode (throws on unknown name).
+  vega4d::GeneratorMode mode = vega4d::GeneratorMode::kGaisserPlane;
+  try {
+    mode = vega4d::generatorModeFromString(args.generator);
+  } catch (const std::exception& e) {
+    std::cerr << "error: " << e.what() << "\n";
+    printUsage(std::cerr);
+    return 1;
+  }
+
+  // Scene (parse + validate before touching Geant4 so bad scenes fail fast).
+  vega4d::Scene scene;
+  try {
+    scene = vega4d::loadScene(args.scene);
+  } catch (const std::exception& e) {
+    std::cerr << "error: " << e.what() << "\n";
+    return 2;
+  }
+  std::cout << "vega4d_sim: scene '" << scene.meta.scene_id << "' — "
+            << scene.rebar.size() << " bars, " << scene.defects.size()
+            << " defects, block material " << scene.world.material
+            << " (moisture " << scene.world.moisture_saturation << ")\n"
+            << "vega4d_sim: generator " << args.generator << ", physics "
+            << args.physics << ", nmuons " << args.nmuons << ", seed "
+            << args.seed << std::endl;
+
+  // Seed Geant4's CLHEP engine (physics randomness). The PRIMARY sequence has
+  // its own mt19937_64 inside MuonSampler, seeded with the same value, so it
+  // is reproducible independently of the physics configuration.
+  G4Random::setTheSeed(static_cast<long>(args.seed));
+
+  // Strictly serial run manager: deterministic event order in the CSV.
+  auto* runManager =
+      G4RunManagerFactory::CreateRunManager(G4RunManagerType::SerialOnly);
+  runManager->SetVerboseLevel(0);
+
+  runManager->SetUserInitialization(new vega4d::DetectorConstruction(scene));
+
+  G4VModularPhysicsList* physicsList = nullptr;
+  if (args.physics == "QGSP_BERT") {
+    physicsList = new QGSP_BERT(0);
+  } else {
+    physicsList = new FTFP_BERT(0);  // default
+  }
+  physicsList->SetVerboseLevel(0);
+  runManager->SetUserInitialization(physicsList);
+
+  runManager->SetUserInitialization(new vega4d::ActionInitialization(
+      mode, args.seed, args.out, args.generator));
+
+  // Batch mode: silence the remaining chatter and run.
+  G4UImanager* ui = G4UImanager::GetUIpointer();
+  ui->ApplyCommand("/control/verbose 0");
+  ui->ApplyCommand("/run/verbose 0");
+  ui->ApplyCommand("/event/verbose 0");
+  ui->ApplyCommand("/tracking/verbose 0");
+
+  runManager->Initialize();
+  runManager->BeamOn(static_cast<G4int>(args.nmuons));
+
+  delete runManager;  // closes down geometry/physics cleanly
+  return 0;
+}

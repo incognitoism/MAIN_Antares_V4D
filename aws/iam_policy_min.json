@@ -1,0 +1,66 @@
+{
+  "_comment": "Minimal permissions for Vega-4D campaigns. Replace YOUR_BUCKET / YOUR_REGION / YOUR_ACCOUNT_ID. Split by principal: S3CampaignBucket* -> submitting user AND the Batch job role; Batch* -> submitting user; Ecr* + Logs* -> the Batch compute-environment instance role (ECR pull + log delivery); LogsRead -> submitting user (optional).",
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "S3CampaignBucketList",
+      "Effect": "Allow",
+      "Action": ["s3:ListBucket", "s3:GetBucketLocation"],
+      "Resource": "arn:aws:s3:::YOUR_BUCKET"
+    },
+    {
+      "Sid": "S3CampaignObjectsRW",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:PutObject",
+        "s3:AbortMultipartUpload",
+        "s3:DeleteObject"
+      ],
+      "Resource": "arn:aws:s3:::YOUR_BUCKET/*"
+    },
+    {
+      "Sid": "BatchSubmitAndInspect",
+      "Effect": "Allow",
+      "Action": [
+        "batch:RegisterJobDefinition",
+        "batch:DeregisterJobDefinition",
+        "batch:SubmitJob",
+        "batch:TerminateJob",
+        "batch:DescribeJobs",
+        "batch:DescribeJobDefinitions",
+        "batch:DescribeJobQueues",
+        "batch:ListJobs"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "EcrAuthToken",
+      "Effect": "Allow",
+      "Action": ["ecr:GetAuthorizationToken"],
+      "Resource": "*"
+    },
+    {
+      "Sid": "EcrPullVega4d",
+      "Effect": "Allow",
+      "Action": [
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:BatchGetImage",
+        "ecr:GetDownloadUrlForLayer"
+      ],
+      "Resource": "arn:aws:ecr:YOUR_REGION:YOUR_ACCOUNT_ID:repository/vega4d"
+    },
+    {
+      "Sid": "LogsWrite",
+      "Effect": "Allow",
+      "Action": ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"],
+      "Resource": "arn:aws:logs:YOUR_REGION:YOUR_ACCOUNT_ID:log-group:/aws/batch/job*"
+    },
+    {
+      "Sid": "LogsRead",
+      "Effect": "Allow",
+      "Action": ["logs:GetLogEvents", "logs:FilterLogEvents"],
+      "Resource": "arn:aws:logs:YOUR_REGION:YOUR_ACCOUNT_ID:log-group:/aws/batch/job*"
+    }
+  ]
+}

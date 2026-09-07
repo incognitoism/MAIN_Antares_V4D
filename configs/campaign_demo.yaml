@@ -1,0 +1,21 @@
+# Small demo campaign: runs end-to-end with the fast engine in minutes on a laptop.
+schema_version: "0.1.0"
+campaign:
+  name: demo
+  seed: 20260907
+  n_trajectories: 2
+  steps_per_trajectory: 4          # T
+  t_span_days: 3650
+  degradation_kinds: [corrosion, delamination]   # one kind sampled per trajectory
+windows:
+  per_step: 2                      # K windows per time step
+  muons_per_window: 2000           # N primaries per window (demo scale)
+generator:
+  type: gaisser_plane
+  e_min_gev: 0.2
+  e_max_gev: 500.0
+  zenith_max_deg: 70.0
+paths:
+  scenes: data/scenes
+  hits: data/hits
+  datasets: data/datasets

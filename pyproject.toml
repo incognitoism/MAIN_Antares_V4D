@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vega4d"
+version = "0.1.0"
+description = "Vega-4D: degradation-resolved cosmic-ray muon tomography simulation workbench (Geant4 + fast Highland engine)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Vega-4D authors" }]
+dependencies = [
+  "numpy>=1.24",
+  "scipy>=1.10",
+  "h5py>=3.8",
+  "pyyaml>=6.0",
+  "pandas>=2.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7.0", "pytest-cov"]
+
+[project.scripts]
+vega4d-genscenes = "vega4d.scenes.cli:main"
+vega4d-simulate = "vega4d.fastsim.cli:main"
+vega4d-featurize = "vega4d.features.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,232 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://vega4d.example/schemas/scene.schema.json",
+  "title": "Vega-4D scene",
+  "description": "One degradation state of the 1 m^3 reinforced-concrete block at a given time step (contract section 3). Units: mm, days.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "meta",
+    "world",
+    "rebar",
+    "defects"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$"
+    },
+    "meta": {
+      "type": "object",
+      "required": [
+        "trajectory_id",
+        "scene_id",
+        "t_days",
+        "step_index",
+        "seed",
+        "degradation_kind"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "trajectory_id": {
+          "type": "string"
+        },
+        "scene_id": {
+          "type": "string"
+        },
+        "t_days": {
+          "type": "number",
+          "minimum": 0
+        },
+        "step_index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "seed": {
+          "type": "integer"
+        },
+        "degradation_kind": {
+          "type": "string",
+          "enum": [
+            "corrosion",
+            "crack",
+            "delamination",
+            "healthy",
+            "honeycomb_static",
+            "moisture"
+          ]
+        },
+        "notes": {
+          "type": "string"
+        }
+      }
+    },
+    "world": {
+      "type": "object",
+      "required": [
+        "block_half_mm",
+        "material"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "block_half_mm": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "material": {
+          "type": "string",
+          "enum": [
+            "AIR",
+            "CONCRETE",
+            "CONCRETE_HONEY",
+            "CONCRETE_WET",
+            "RUST",
+            "STEEL",
+            "WATER"
+          ]
+        },
+        "moisture_saturation": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "chloride_front_mm": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    },
+    "rebar": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "bar_id",
+          "x_mm",
+          "y_mm",
+          "segments"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "bar_id": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "x_mm": {
+            "type": "number"
+          },
+          "y_mm": {
+            "type": "number"
+          },
+          "segments": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": [
+                "z0_mm",
+                "z1_mm",
+                "r_steel_mm",
+                "r_rust_mm"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "z0_mm": {
+                  "type": "number"
+                },
+                "z1_mm": {
+                  "type": "number"
+                },
+                "r_steel_mm": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "r_rust_mm": {
+                  "type": "number",
+                  "minimum": 0
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "defects": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "defect_id",
+          "type",
+          "shape",
+          "material",
+          "center_mm",
+          "half_mm"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "defect_id": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "corrosion_void",
+              "crack",
+              "delamination",
+              "honeycomb",
+              "moisture",
+              "shear"
+            ]
+          },
+          "shape": {
+            "type": "string",
+            "enum": [
+              "box",
+              "ellipsoid"
+            ]
+          },
+          "material": {
+            "type": "string",
+            "enum": [
+              "AIR",
+              "CONCRETE",
+              "CONCRETE_HONEY",
+              "CONCRETE_WET",
+              "RUST",
+              "STEEL",
+              "WATER"
+            ]
+          },
+          "center_mm": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "half_mm": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "rot_deg": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3
+          }
+        }
+      }
+    }
+  }
+}
