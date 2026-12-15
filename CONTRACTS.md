@@ -209,6 +209,28 @@ prints the plan and the disk estimate; `--probe [S]` runs the first N windows fo
   `agg/n_windows [L]` = 1, 2, 4, ..., W, `agg/livetime_days [T,L]`: the first k windows of a state
   pooled (count-weighted means, summed counts), for W up to 64.
 
+## 10b. Guarantee layer and baselines (`vega4d.guarantee`)
+- **Film**: one structure, `x[T, W, voxels]` (per-voxel feature mean per window) and `n[T, W, voxels]`
+  (event counts, Stream 1 channel 8); `film_from_h5(path, channel)`.
+- **Burn-in** = all windows of state 0 (§9a): per-voxel baseline and noise scale. State 0 is never
+  scored and no detector can alarm there. `burn_in_z(film, sign)` gives `z[T-1, voxels]`, frame
+  (windows pooled) minus burn-in in standard errors; `sign` +1 / −1 / 0 (two-sided |z|).
+- **Structure statistic**: `structure_path(score)` = max over voxels of the running maximum of the
+  score. Calibration set = structures that never change, scored the same way.
+- **`ConformalHorizon(alpha, delta=None)`**: threshold = the ⌈(n+1)(1−α)⌉-th smallest calibration
+  horizon maximum (∞ if n < 1/α − 1). P(any alarm over the horizon | stable) ≤ α, distribution-free,
+  marginal over the calibration draw; `delta` gives the training-conditional rank. A film longer than
+  the calibration horizon is refused.
+- **`ConformalEProcess(alpha, g, weights)`**: conformal e-value per state on the per-state maximum,
+  accumulated with weights summing to ≤ 1 (`open`: 6/π²t²; `horizon`: 1/H); alarm when the process
+  reaches 1/α; P(ever a false alarm) ≤ α under any dependence between states. `e_map` = per-voxel
+  accumulated e-values, each ≤ the structure process.
+- **Baselines**: `frame_pair_ztest` (Bonferroni over voxels × frames, `theory.bound.z_alpha`);
+  `cusum_test` / `glr_test` (per voxel, Bonferroni over voxels, union bound over segments with the
+  shared-burn-in correlation ρ = N_t/(N_t+N_0)); `scan_score` (cubes of 1–3 voxels) calibrated by
+  `ConformalHorizon`, i.e. exactly like the guarantee layer's own score.
+- One α convention everywhere: horizon-wise, per structure, default 0.05.
+
 ## 11. Quality bar
 
 No stubs, no TODO-as-implementation. Docstrings with physics citations where applicable. Python ≥ 3.10; deps: numpy, scipy, h5py, pyyaml, pandas (+pytest). C++17; Geant4 11.x API confined to `sim/`; scene parsing must live in a Geant4-free translation unit testable with plain g++. Determinism: same seed ⇒ same outputs (within float tolerance).
