@@ -14,14 +14,16 @@
 #   * IAM ecsInstanceRole + profile       (managed policy AmazonEC2ContainerServiceforEC2Role:
 #                                          ECR pull + CloudWatch Logs for the instances)
 #   * IAM vega4d-batch-job-role           (the two S3 statements of aws/iam_policy_min.json
-#                                          with __BUCKET__/__REGION__/__ACCOUNT__ substituted)
+#                                          rendered by aws/render_iam_policy.py --for job-role)
 #   * Batch compute environment           (MANAGED / SPOT / SPOT_CAPACITY_OPTIMIZED,
-#                                          Graviton c7g/m7g/c6g/m6g, min 0, max $MAXVCPUS)
+#                                          Graviton c7g/m7g/c6g/m6g by default, min 0, max $MAXVCPUS)
 #   * Batch job queue                     (name from aws/aws_config.yaml batch.job_queue)
 #
-# ARCHITECTURE: arm64 (Graviton) because scripts/aws_bootstrap.sh builds the image
-# as linux/arm64. If you build linux/amd64 instead, change INSTANCE_TYPES to
-# c7a/m7a/c6i/m6i — the two MUST match or every child fails with "exec format error".
+# ARCHITECTURE: VEGA4D_ARCH, else batch.image_arch in aws/aws_config.yaml, else
+# arm64 (Graviton), because scripts/aws_bootstrap.sh builds the image for the
+# same value. amd64 selects c7a/m7a/c6i/m6i/c7i/c5/m5. Image and instance types
+# MUST match or every child fails with "exec format error"; aws/submit_campaign.py
+# checks this again before submitting.
 #
 # Prereqs: AWS CLI v2 authenticated as a scoped IAM identity (not root — see
 # docs/CAMPAIGN_RUNBOOK.md §1), a default VPC in the region. Batch's service-linked
@@ -38,6 +40,13 @@ CFG_REGION=$(cfgval "['region']")
 BUCKET=$(cfgval "['s3']['bucket']")
 QUEUE=$(cfgval "['batch']['job_queue']")
 CLI_REGION=$(aws configure get region 2>/dev/null || true)
+CFG_ARCH=$(python3 -c "import yaml; print(yaml.safe_load(open('$CFG'))['batch'].get('image_arch') or 'arm64')" 2>/dev/null || echo arm64)
+ARCH="${VEGA4D_ARCH:-$CFG_ARCH}"
+case "$ARCH" in
+  arm64) INSTANCE_TYPES="c7g,m7g,c6g,m6g" ;;
+  amd64) INSTANCE_TYPES="c7a,m7a,c6i,m6i,c7i,c5,m5" ;;
+  *) echo "VEGA4D_ARCH / batch.image_arch must be arm64 or amd64"; exit 1 ;;
+esac
 
 REGION="${1:-${CFG_REGION:-$CLI_REGION}}"
 MAXVCPUS="${2:-256}"
@@ -48,6 +57,22 @@ if [ -n "$CFG_REGION" ] && [ "$REGION" != "$CFG_REGION" ]; then
 fi
 [ -z "$CLI_REGION" ] || [ "$CLI_REGION" = "$REGION" ] || \
   echo "NOTE: AWS CLI default region is '$CLI_REGION'; every call below passes --region $REGION explicitly."
+export AWS_DEFAULT_REGION="$REGION"
+
+# Refuse to create anything from placeholder values. Only the bucket name and the
+# image region are checked here: ecr_image and batch.job_role_arn are filled in
+# AFTER this script and scripts/aws_bootstrap.sh have printed them.
+case "$BUCKET" in
+  *123456789012*|*YOUR_*|"")
+    echo "ERROR: s3.bucket in $CFG is still a placeholder ('$BUCKET'). Bucket names are global:"
+    echo "       set it to e.g. vega4d-campaigns-<your 12-digit account id> first."; exit 1 ;;
+esac
+IMAGE=$(cfgval "['ecr_image']")
+case "$IMAGE" in
+  *123456789012*|"") ;;                                   # not built yet
+  *".dkr.ecr.${REGION}.amazonaws.com/"*) ;;
+  *) echo "ERROR: ecr_image '$IMAGE' is not in region $REGION (ECR repositories are regional)"; exit 1 ;;
+esac
 
 IDENTITY=$(aws sts get-caller-identity --output json)
 ACCOUNT=$(printf '%s' "$IDENTITY" | python3 -c "import json,sys; print(json.load(sys.stdin)['Account'])")
@@ -67,7 +92,7 @@ JOBROLE="vega4d-batch-job-role"
 
 run() { if [ "$DRY" -eq 1 ]; then echo "DRY> $*"; else eval "$*"; fi; }
 
-echo "== account=$ACCOUNT region=$REGION bucket=$BUCKET queue=$QUEUE ce=$CE maxvCpus=$MAXVCPUS arch=arm64 =="
+echo "== account=$ACCOUNT region=$REGION bucket=$BUCKET queue=$QUEUE ce=$CE maxvCpus=$MAXVCPUS arch=$ARCH =="
 
 # --- Spot vCPU quota (L-34B43A08 = all standard Spot instance requests) --------
 QUOTA=$(aws service-quotas get-service-quota --region "$REGION" --service-code ec2 --quota-code L-34B43A08 \
@@ -110,16 +135,9 @@ PROFILE_ARN=$(aws iam get-instance-profile --instance-profile-name ecsInstanceRo
   --query 'InstanceProfile.Arn' --output text 2>/dev/null || echo "arn:aws:iam::${ACCOUNT}:instance-profile/ecsInstanceRole")
 
 # --- IAM job role (S3 access for the containers) ----------------------------------
-POLICY=$(python3 - "$BUCKET" "$REGION" "$ACCOUNT" <<'PYEOF'
-import json, sys
-bucket, region, account = sys.argv[1:4]
-raw = open("aws/iam_policy_min.json").read()
-raw = raw.replace("__BUCKET__", bucket).replace("__REGION__", region).replace("__ACCOUNT__", account)
-p = json.loads(raw)
-p["Statement"] = [s for s in p["Statement"] if s["Sid"].startswith("S3")]  # job role: S3 only
-print(json.dumps(p))
-PYEOF
-)
+# Rendered from the template (BUCKET_NAME / REGION_NAME / ACCOUNT_ID); IAM rejects the raw file.
+POLICY=$(python3 aws/render_iam_policy.py --bucket "$BUCKET" --region "$REGION" --account "$ACCOUNT" --for job-role \
+           | python3 -c "import json,sys; print(json.dumps(json.load(sys.stdin)))")
 if aws iam get-role --role-name "$JOBROLE" >/dev/null 2>&1; then
   echo "role $JOBROLE exists"
 else
@@ -147,12 +165,12 @@ CE_STATUS=$(aws batch describe-compute-environments --region "$REGION" \
 if [ "$CE_STATUS" != "None" ] && [ -n "$CE_STATUS" ]; then
   echo "compute environment $CE exists ($CE_STATUS)"
 else
-  CE_JSON=$(python3 - "$MAXVCPUS" "$SUBNETS" "$SG" "$PROFILE_ARN" <<'PYEOF'
+  CE_JSON=$(python3 - "$MAXVCPUS" "$SUBNETS" "$SG" "$PROFILE_ARN" "$INSTANCE_TYPES" <<'PYEOF'
 import json, sys
-maxv, subnets, sg, profile = sys.argv[1:5]
+maxv, subnets, sg, profile, itypes = sys.argv[1:6]
 print(json.dumps({"type": "SPOT", "allocationStrategy": "SPOT_CAPACITY_OPTIMIZED",
                   "minvCpus": 0, "maxvCpus": int(maxv),
-                  "instanceTypes": ["c7g", "m7g", "c6g", "m6g"],
+                  "instanceTypes": [t for t in itypes.split(",") if t],
                   "subnets": [s for s in subnets.split(",") if s],
                   "securityGroupIds": [sg], "instanceRole": profile}))
 PYEOF
@@ -187,7 +205,7 @@ fi
 echo ""
 echo "Done. Next:"
 echo "  1. put the job role ARN above into aws/aws_config.yaml (batch.job_role_arn)"
-echo "  2. bash scripts/aws_bootstrap.sh                 # build (arm64) + push image to ECR"
-echo "  3. put the printed arm64-<sha> image URI into aws/aws_config.yaml (ecr_image:)"
+echo "  2. bash scripts/aws_bootstrap.sh                 # build (linux/$ARCH) + push image to ECR"
+echo "  3. put the printed <sha>-tagged image URI into aws/aws_config.yaml (ecr_image:)"
 echo "  4. python3 aws/submit_campaign.py --config aws/aws_config.yaml \\"
 echo "       --manifest data_full/scenes/campaign_manifest.json --dry-run"

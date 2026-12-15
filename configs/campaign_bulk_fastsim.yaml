@@ -1,0 +1,41 @@
+# TIER B — BENCHMARK BULK (fast engine) — vega4d_bulk_v1   (NOT AWS Batch)
+#
+# DECISION LOCKED 2026-09-22: do NOT launch this tier until the targeted
+# generator (ANTARES_EXECUTION_PLAN.md WP1.2, schema 0.2.0) has merged; then set
+# `generator.type: gaisser_targeted` below and the same muon count buys ~10 days
+# of exposure per structure state instead of ~1 day. Run tier C meanwhile.
+#
+# Same `campaign:` block as the superseded campaign_full.yaml, on purpose: the
+# 3,600 scenes + GT in data_full/scenes were generated from it and are reused
+# unchanged (vega4d-genscenes is NOT rerun for this tier). Only the exposure
+# design changes.
+#
+# Exposure arithmetic (flux.py: 1 muon/cm^2/min through the 2.4 m x 2.4 m
+# source plane = 8.3e7 thrown primaries per day; measured 9.8 % of thrown
+# primaries cross all six planes):
+#   10,000,000 thrown primaries  = 2.9 h of exposure per window
+#   8 windows per step           = 23 h  (~1 day of exposure per structure state)
+#   fast engine at ~8,700 mu/s   = 19 core-min per window
+#   300 x 12 x 8 = 28,800 windows -> ~9,100 core-h (~$140-280 on one 64-vCPU
+#   Graviton Spot box with `vega4d-simulate --jobs 64`, ~6 days wall).
+schema_version: "0.1.0"
+campaign:
+  name: vega4d_full_v1            # keep: names the scene set that already exists
+  seed: 42600907                  # keep: reproduces data_full/scenes exactly
+  n_trajectories: 300
+  steps_per_trajectory: 12
+  t_span_days: 3650
+  degradation_kinds: [corrosion, delamination, crack, moisture, honeycomb_static, healthy]
+windows:
+  per_step: 8                     # K exposure slices per structure state
+  muons_per_window: 10000000      # N thrown primaries per slice (2.9 h each)
+generator:
+  type: gaisser_plane             # -> gaisser_targeted once WP1.2 merges
+  e_min_gev: 0.2
+  e_max_gev: 500.0
+  zenith_max_deg: 70.0
+engine: fastsim                   # bulk tier never uses Geant4 (see gold tier)
+paths:
+  scenes: data_full/scenes
+  hits: data_full/hits_bulk
+  datasets: data_full/datasets_bulk

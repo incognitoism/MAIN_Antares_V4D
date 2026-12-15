@@ -1,3 +1,15 @@
+# SUPERSEDED (2026-09-21) — kept only because data_full/scenes were generated
+# from this campaign block (seed 42600907; 300 traj x 12 steps) and must stay
+# reproducible. DO NOT run its windows block: 20,000 primaries through the
+# 2.4 m source plane is 21 s of detector exposure per window (flux.py), i.e.
+# the 288 M-muon campaign would buy ~3.5 days of total exposure spread over
+# 14,400 windows — nothing a monitoring claim can be tested on.
+# Use instead (same scenes, different windows):
+#   configs/campaign_pilot_fastsim.yaml  — laptop pilot, fast engine
+#   configs/campaign_bulk_fastsim.yaml   — the benchmark bulk, fast engine
+#   configs/campaign_gold_geant4.yaml    — Geant4 physics-calibration tier (AWS Batch)
+# Rationale and budget maths: docs/ANTARES_EXECUTION_PLAN.md (section 2).
+#
 # FULL PAPER CAMPAIGN — vega4d_full_v1
 # 300 trajectories x 12 steps x 4 windows x 20,000 muons = 288 M primaries.
 # 50 trajectories per degradation kind; 'healthy' = negative controls for

@@ -13,13 +13,17 @@ Downloads (sync-style: size-based skip) everything under
   ``equivalent_livetime_days`` (number >= 0), ``schema_version``
   (warns if != 0.1.0).
 
-Completeness: with ``--tasks`` (local ``tasks-*.json`` or ``s3://...``; auto-
-discovered under ``s3://<bucket>/<campaigns_prefix>/<campaign>/`` when
-downloading) every expected ``(scene, window)`` pair must be present with
-``n_primaries == nmuons``; the missing/short tasks are written to
-``<dest>/missing_tasks.json`` (same task dicts as the submit manifest).
+Completeness: with ``--tasks`` (a tasks-*.json written by submit_campaign.py,
+local path or s3:// URL; default: the newest ``campaign_runs/<campaign>-*.json``
+run record, whose ``tasks_s3`` is fetched) every expected
+``(scene_id, window)`` is checked against what came back. Missing or invalid
+windows are listed and written to ``<dest>/_missing_tasks.json`` in the same
+tasks-manifest format, so a repair run is one command:
 
-Exit codes: 0 = all good, 2 = integrity/completeness problems found.
+    python aws/submit_campaign.py --config aws/aws_config.yaml \
+        --manifest <scene manifest> --campaign <campaign> --resubmit-tasks data/hits/_missing_tasks.json
+
+Exit codes: 0 = all good, 2 = integrity problems found, 3 = incomplete campaign.
 
 Examples:
     python aws/fetch_results.py --config aws/aws_config.yaml
@@ -113,20 +117,27 @@ def check_meta(path: Path, problems: list[str], warnings: list[str]) -> dict | N
     return meta if ok else None
 
 
-def load_tasks(spec: str, cfg: dict | None) -> list[dict]:
-    """Load the ``tasks`` list of a tasks-*.json written by submit_campaign.py (local or s3://)."""
-    if spec.startswith("s3://"):
-        import boto3  # lazy
-        from urllib.parse import urlparse
-        u = urlparse(spec)
-        s3 = boto3.session.Session(region_name=(cfg or {}).get("region")).client("s3")
-        doc = json.loads(s3.get_object(Bucket=u.netloc, Key=u.path.lstrip("/"))["Body"].read())
-    else:
-        doc = json.loads(Path(spec).read_text())
-    tasks = doc.get("tasks") if isinstance(doc, dict) else None
-    if not isinstance(tasks, list):
-        raise SystemExit(f"{spec}: not a submit_campaign task manifest (no 'tasks' list)")
-    return tasks
+def verify_problem_files(dest: Path) -> list[str]:
+    """Names of hits files that fail the integrity checks (used by completeness())."""
+    bad: list[str] = []
+    for h in sorted(dest.glob("hits_*.csv.gz")):
+        stem = h.name[: -len(".csv.gz")]
+        ok = True
+        try:
+            with gzip.open(h, "rb") as fh:
+                fh.read(64)
+        except OSError:
+            ok = False
+        sidecar = dest / f"{stem}.meta.json"
+        if ok and sidecar.exists():
+            probs: list[str] = []
+            check_meta(sidecar, probs, [])
+            ok = not probs
+        else:
+            ok = False
+        if not ok:
+            bad.append(h.name)
+    return bad
 
 
 def latest_tasks_s3(cfg: dict, campaign: str) -> str | None:
@@ -174,12 +185,12 @@ def verify(dest: Path, tasks: list[dict] | None = None) -> int:
     metas = sorted(dest.glob("hits_*.meta.json"))
     meta_names = {m.name for m in metas}
     hit_stems = set()
+    metas_ok: dict[str, dict] = {}
 
     n_primaries_total = 0
     livetime_total = 0.0
     engines: Counter[str] = Counter()
     scenes: set[str] = set()
-    metas_ok: dict[str, dict] = {}
 
     for h in hits:
         m = HITS_RE.match(h.name)
@@ -207,10 +218,10 @@ def verify(dest: Path, tasks: list[dict] | None = None) -> int:
             continue
         meta = check_meta(sidecar, problems, warnings)
         if meta:
-            metas_ok[stem] = meta
             n_primaries_total += meta["n_primaries"]
             livetime_total += float(meta["equivalent_livetime_days"])
             engines[meta["engine"]] += 1
+            metas_ok[h.name[: -len(".csv.gz")]] = meta
 
     for m in metas:
         if m.name[: -len(".meta.json")] not in hit_stems:
@@ -247,6 +258,76 @@ def verify(dest: Path, tasks: list[dict] | None = None) -> int:
     return 0
 
 
+def load_tasks(spec: str | None, campaign: str | None, cfg: dict | None) -> list[dict] | None:
+    """Resolve the expected task list: explicit path/s3 URL, else the newest local run record."""
+    if spec is None:
+        runs = sorted(Path("campaign_runs").glob(f"{campaign}-*.json")) if campaign else []
+        if not runs:
+            return None
+        record = json.loads(runs[-1].read_text())
+        spec = record.get("tasks_s3")
+        log(f"expected task set from run record {runs[-1]} -> {spec}")
+        if not spec:
+            return None
+    if spec.startswith("s3://"):
+        if cfg is None:
+            raise SystemExit("--tasks s3:// needs the config (region)")
+        import boto3
+        bucket, key = spec[5:].split("/", 1)
+        body = boto3.session.Session(region_name=cfg["region"]).client("s3").get_object(
+            Bucket=bucket, Key=key)["Body"].read()
+        doc = json.loads(body)
+    else:
+        doc = json.loads(Path(spec).read_text())
+    return doc["tasks"]
+
+
+def completeness(dest: Path, tasks: list[dict], problems_files: set[str]) -> int:
+    """Compare the expected (scene_id, window) set with what is on disk and valid."""
+    expected = {(t["scene_id"], int(t["window"])): t for t in tasks}
+    have: set[tuple[str, int]] = set()
+    for h in dest.glob("hits_*.csv.gz"):
+        if h.name in problems_files:
+            continue
+        m = HITS_RE.match(h.name)
+        if not m:
+            continue
+        key = (m.group("scene_id"), int(m.group("window")))
+        task = expected.get(key)
+        if task is not None and task.get("nmuons") is not None:
+            # a window the engine stopped early is not a result (tree fix, 2026-10-23)
+            try:
+                n = int(json.loads((dest / (h.name[: -len(".csv.gz")] + ".meta.json")).read_text())
+                        .get("n_primaries", -1))
+            except (OSError, ValueError):
+                n = -1
+            if n != int(task["nmuons"]):
+                continue
+        have.add(key)
+    missing = sorted(k for k in expected if k not in have)
+    extra = sorted(k for k in have if k not in expected)
+    print(f"\ncompleteness against the submitted task set")
+    print(f"  expected windows  : {len(expected)}")
+    print(f"  valid on disk     : {len(have & set(expected))}")
+    print(f"  missing/invalid   : {len(missing)}")
+    if extra:
+        print(f"  unexpected files  : {len(extra)} (not in the task set; fine if from another run)")
+    if missing:
+        by_scene: Counter[str] = Counter(s for s, _ in missing)
+        for scene_id, n in by_scene.most_common(15):
+            print(f"    - {scene_id}: {n} window(s) missing")
+        if len(by_scene) > 15:
+            print(f"    ... and {len(by_scene) - 15} more scenes")
+        out = dest / "_missing_tasks.json"
+        out.write_text(json.dumps({"schema_version": "0.1.0", "campaign": "repair",
+                                   "n_tasks": len(missing),
+                                   "tasks": [expected[k] for k in missing]}, indent=1))
+        print(f"  repair manifest   : {out}  (feed to submit_campaign.py --resubmit-tasks)")
+        return 3
+    print("  campaign complete: every submitted window is present and valid")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -260,34 +341,46 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-download", action="store_true",
                         help="skip S3 entirely; verify an existing local directory")
     parser.add_argument("--tasks", default=None,
-                        help="tasks-*.json from submit_campaign.py (local path or s3://) to check "
-                             "completeness against; default: newest one in the campaign's S3 prefix")
+                        help="expected task set: tasks-*.json path or s3:// URL "
+                             "(default: newest campaign_runs/<campaign>-*.json record)")
+    parser.add_argument("--no-completeness", action="store_true",
+                        help="skip the expected-vs-present check")
     args = parser.parse_args(argv)
 
     dest = Path(args.dest)
-    tasks: list[dict] | None = None
+    cfg = None
+    campaign = args.campaign
+    if Path(args.config).is_file():
+        cfg = yaml.safe_load(Path(args.config).read_text())
+        campaign = campaign or cfg.get("campaign", {}).get("name")
     if args.no_download:
         if not dest.is_dir():
             raise SystemExit(f"--no-download: directory not found: {dest}")
-        if args.tasks:
-            tasks = load_tasks(args.tasks, None)
     else:
-        cfg = yaml.safe_load(Path(args.config).read_text())
+        if cfg is None:
+            raise SystemExit(f"config not found: {args.config}")
         for key in ("region", "s3"):
             if key not in cfg:
                 raise SystemExit(f"{args.config}: missing required key '{key}'")
-        campaign = args.campaign or cfg.get("campaign", {}).get("name")
         if not campaign and not args.prefix:
             raise SystemExit("need --campaign (or campaign.name in config, or --prefix)")
         download(cfg, campaign, dest, args.prefix)
-        tasks_spec = args.tasks or (latest_tasks_s3(cfg, campaign) if campaign else None)
-        if tasks_spec:
-            log(f"completeness check against {tasks_spec}")
-            tasks = load_tasks(tasks_spec, cfg)
-        else:
-            log("WARNING: no task manifest found — completeness not checked (pass --tasks)")
 
-    return verify(dest, tasks)
+    rc = verify(dest)
+    if args.no_completeness:
+        return rc
+    tasks = load_tasks(args.tasks, campaign, cfg)
+    if tasks is None and not args.verify_only and cfg is not None and campaign:
+        spec = latest_tasks_s3(cfg, campaign)
+        if spec:
+            log(f"no local run record; completeness check against {spec}")
+            tasks = load_tasks(spec, campaign, cfg)
+    if tasks is None:
+        log("no task set found (no --tasks and no campaign_runs/ record): completeness not checked")
+        return rc
+    bad = set(verify_problem_files(dest))
+    rc2 = completeness(dest, tasks, bad)
+    return max(rc, rc2)
 
 
 if __name__ == "__main__":

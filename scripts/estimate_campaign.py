@@ -10,8 +10,20 @@ Measure real throughput first (after `docker build`):
 
 Then:
 
-    python3 scripts/estimate_campaign.py --mups 25 \
+    python3 scripts/estimate_campaign.py --engine geant4 --mups 25 \
         --trajectories 300 --steps 12 --windows 4 --muons 20000
+
+Fast engine (measured ~8,700 mu/s per core in pure Python on a 2026 x86 core):
+
+    python3 scripts/estimate_campaign.py --engine fastsim \
+        --trajectories 300 --steps 12 --windows 8 --muons 10000000
+
+Besides cost the script prints what the campaign BUYS in detector exposure:
+equivalent livetime per window / per step (physics/flux.py: 1 muon/cm^2/min
+through the 2.4 m x 2.4 m source plane) and the number of six-plane
+crossings per window / per voxel column (measured acceptance 9.8 %, fast
+engine, traj_0001_t00). Those two lines are the ones a monitoring claim
+depends on — see docs/ANTARES_EXECUTION_PLAN.md section 2.
 """
 from __future__ import annotations
 
@@ -26,10 +38,34 @@ def fmt_h(hours: float) -> str:
     return f"{hours/24:.1f} days"
 
 
+# Exposure bookkeeping (kept in sync with physics/flux.py and CONTRACTS.md section 1/5)
+SOURCE_HALF_MM = 1200.0
+SOURCE_AREA_CM2 = (2 * SOURCE_HALF_MM / 10.0) ** 2          # 57,600 cm^2
+FLUX_CM2_MIN = 1.0                                          # PDG rule of thumb
+THROWN_PER_DAY = SOURCE_AREA_CM2 * FLUX_CM2_MIN * 60 * 24   # ~8.3e7
+SIX_PLANE_ACCEPTANCE = 0.098   # measured: fraction of thrown primaries crossing all 6 planes
+N_VOXEL_COLUMNS = 20 * 20
+
+DEFAULT_MUPS = {"geant4": 25.0, "fastsim": 8700.0}
+
+
+def fmt_exposure(days: float) -> str:
+    if days < 1 / 24 / 60:
+        return f"{days*86400:.0f} s"
+    if days < 1 / 24:
+        return f"{days*1440:.0f} min"
+    if days < 2:
+        return f"{days*24:.1f} h"
+    return f"{days:.1f} days"
+
+
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--mups", type=float, default=25.0,
-                    help="measured muons/sec per core (default 25, paper-1 anchor)")
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--engine", choices=sorted(DEFAULT_MUPS), default="geant4",
+                    help="which engine's throughput default to use (default geant4)")
+    ap.add_argument("--mups", type=float, default=None,
+                    help="measured muons/sec per core (default: 25 geant4 / 8700 fastsim)")
     ap.add_argument("--trajectories", type=int, default=300)
     ap.add_argument("--steps", type=int, default=12)
     ap.add_argument("--windows", type=int, default=4)
@@ -40,15 +76,29 @@ def main() -> None:
     ap.add_argument("--overhead", type=float, default=1.5,
                     help="multiplier for scheduling/IO/retry overhead")
     args = ap.parse_args()
+    mups = args.mups if args.mups is not None else DEFAULT_MUPS[args.engine]
 
     n_jobs = args.trajectories * args.steps * args.windows
     total_muons = n_jobs * args.muons
-    core_hours = total_muons / args.mups / 3600.0 * args.overhead
+    core_hours = total_muons / mups / 3600.0 * args.overhead
 
+    exp_window_days = args.muons / THROWN_PER_DAY
+    useful_per_window = args.muons * SIX_PLANE_ACCEPTANCE
+
+    print(f"engine / throughput:      {args.engine}, {mups:,.0f} muons/s/core")
     print(f"jobs (scene x window):    {n_jobs:,}")
     print(f"total muons:              {total_muons/1e6:,.1f} M")
     print(f"core-hours (x{args.overhead:.1f} overhead): {core_hours:,.0f}")
+    print(f"wall time per window:     {args.muons / mups / 3600.0:.2f} h on one core")
     print(f"hits size (rough):        {total_muons*1.0*60/1e9:.1f} GB gz")
+    print()
+    print("what the campaign buys in exposure (flux.py bookkeeping):")
+    print(f"  per window:             {fmt_exposure(exp_window_days)}  "
+          f"({useful_per_window:,.0f} six-plane crossings, "
+          f"~{useful_per_window / N_VOXEL_COLUMNS:,.0f} per voxel column)")
+    print(f"  per step ({args.windows} windows):  {fmt_exposure(exp_window_days * args.windows)}  "
+          f"(~{useful_per_window * args.windows / N_VOXEL_COLUMNS:,.0f} per voxel column)")
+    print(f"  whole campaign:         {fmt_exposure(exp_window_days * n_jobs)} of detector time")
     print()
     print(f"laptop {args.laptop_cores} cores, 24/7:   {fmt_h(core_hours/args.laptop_cores)}")
     for v in (64, 256, 1024):

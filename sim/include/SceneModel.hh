@@ -108,6 +108,11 @@ Scene loadScene(const std::string& path);
 //    is clipped by the detector construction); defect ids unique.
 void validateScene(const Scene& scene);
 
+// True when the defect's block-frame bounding box runs past the block face.
+// Such defects are valid (centre inside the block) and are clipped to the
+// block when the Geant4 solid is built, mirroring the Python ground truth.
+bool defectProtrudesBlock(const Defect& d, double blockHalfMm);
+
 // Contract §2 material names.
 bool isKnownMaterial(const std::string& name);
 // Contract §3 defect enums.

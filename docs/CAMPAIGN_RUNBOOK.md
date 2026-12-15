@@ -1,3 +1,12 @@
+> **SUPERSEDED on 2026-10-20 by `docs/AWS_LAUNCH_RUNBOOK.md`.** The campaign
+> described here (14,400 Geant4 children of 20,000 primaries) was retired in
+> September: it buys 21 seconds of detector exposure per window
+> (`docs/ANTARES_EXECUTION_PLAN.md` §2), and the October audit found five
+> blockers in the path below (manifest format, IAM template, entrypoint
+> stdout, 64 rejected scenes, the pilot snippet). The new runbook carries the
+> tiered design (rehearsal → calibration blocks → gold tier on Batch; pilot and
+> bulk on the fast engine). Kept for history only; do not run sections 6–8.
+
 # Full Campaign Runbook — vega4d_full_v1
 
 288 M muons: 300 trajectories × 12 steps × 4 windows × 20,000 primaries.
@@ -48,7 +57,7 @@ Copy the printed **job role ARN** into `aws/aws_config.yaml` → `batch.job_role
 bash scripts/aws_bootstrap.sh                # ECR repo, docker build, push
 ```
 
-Copy the printed **`arm64-<sha>` image URI** (not `:latest`) into
+Copy the printed **`<sha>` image URI** (not `:latest`) into
 `aws/aws_config.yaml` → `ecr_image:` so every child of the campaign runs the
 same build. Apple-Silicon note: this builds an **arm64** image (the script
 asserts it); the compute environment from step 2 is Graviton (arm64) to match. If the Geant4 build fails, paste
@@ -90,8 +99,10 @@ python3 aws/fetch_results.py --config aws/aws_config.yaml \
 
 Pilot acceptance (all three, or stop and debug):
 
+0. For the Geant4 tier use `scripts/slice_manifest.py` and `docs/AWS_LAUNCH_RUNBOOK.md`
+   instead of `--limit-trajectories`; the checks below still apply.
 1. `fetch_results` exits 0: every expected (scene, window) pair present, no
-   `missing_tasks.json` written (it checks completeness against the uploaded
+   `_missing_tasks.json` written (it checks completeness against the uploaded
    task manifest).
 2. `aws batch list-jobs --array-job-id <id> --job-status FAILED` is empty.
 3. Mean child wall time × 14,400 / vCPUs agrees with the §4 estimate within 2×.
@@ -115,7 +126,8 @@ Expected: ~19 h at 256 vCPUs, ~6 days at the default 32-vCPU Spot quota
 
 ```bash
 python3 aws/fetch_results.py --config aws/aws_config.yaml --dest data_full/hits
-#   exit 2 => data_full/hits/missing_tasks.json lists the (scene, window) tasks to re-run
+#   exit 3 => data_full/hits/_missing_tasks.json lists the (scene, window) tasks to re-run
+#   (submit_campaign.py --resubmit-tasks data_full/hits/_missing_tasks.json; exit 2 = integrity problems)
 source .venv/bin/activate      # Python >= 3.10 with the package installed (docs/BUILD.md §3)
 vega4d-featurize --scenes data_full/scenes --hits data_full/hits --out data_full/datasets
 ```

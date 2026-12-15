@@ -26,10 +26,12 @@ vega4d-genscenes ──► submit_campaign.py ──► S3 scenes/ ─┐
 
 ## 1. IAM (once)
 
-`aws/iam_policy_min.json` is the union of everything needed, with the
-placeholders `__BUCKET__` / `__REGION__` / `__ACCOUNT__` (IAM rejects the raw
-file — substitute first; `scripts/aws_batch_setup.sh` does this for the job
-role). Split by principal:
+**Step-by-step with account hygiene: `docs/AWS_LAUNCH_RUNBOOK.md` steps 1–2.**
+
+`aws/iam_policy_min.json` is a *template* with three placeholders
+(`BUCKET_NAME`, `REGION_NAME`, `ACCOUNT_ID`); IAM rejects it as-is. Render it
+per principal with `aws/render_iam_policy.py` (`scripts/aws_batch_setup.sh`
+does this for the job role). Split by principal:
 
 | statements                          | attach to                                            |
 |-------------------------------------|------------------------------------------------------|
@@ -39,48 +41,50 @@ role). Split by principal:
 | `LogsWrite`                         | instance role                                        |
 | `LogsRead`                          | submitting user (optional, to tail logs)             |
 
-Create the job role (containers assume it via ECS task role) and put its ARN
-in `aws_config.yaml` → `batch.job_role_arn`:
+
+| `--for`     | statements                                                        | attach to                                   |
+|-------------|-------------------------------------------------------------------|---------------------------------------------|
+| `job-role`  | `S3CampaignBucket*`                                               | the Batch **job role** (containers)         |
+| `operator`  | `S3CampaignBucket*`, `BatchSubmitAndInspect`, `PassJobRoleToBatch`, `LogsRead` | the IAM user/role that submits and fetches |
+| `instance`  | `EcrAuthToken`, `EcrPullVega4d`, `LogsWrite`                      | `ecsInstanceRole` (already covered by the AWS managed policy `AmazonEC2ContainerServiceforEC2Role`) |
+
+`scripts/aws_batch_setup.sh` creates the job role and attaches the rendered
+`job-role` policy itself. For the operator:
 
 ```bash
-# scripts/aws_batch_setup.sh does all of this; by hand:
 ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
-sed -e "s/__BUCKET__/vega4d-campaigns/g" -e "s/__REGION__/us-east-1/g" -e "s/__ACCOUNT__/$ACCOUNT/g" \
-    aws/iam_policy_min.json > /tmp/vega4d-policy.json
-aws accessanalyzer validate-policy --policy-type IDENTITY_POLICY --policy-document file:///tmp/vega4d-policy.json
-aws iam create-role --role-name vega4d-batch-job-role \
-  --assume-role-policy-document '{"Version":"2012-10-17","Statement":[{"Effect":"Allow",
-    "Principal":{"Service":"ecs-tasks.amazonaws.com"},"Action":"sts:AssumeRole"}]}'
-aws iam put-role-policy --role-name vega4d-batch-job-role \
-  --policy-name vega4d-s3 --policy-document file:///tmp/vega4d-policy.json
-# (for the job role, trim to the two S3 statements — the script does)
+python3 aws/render_iam_policy.py --bucket vega4d-campaigns-$ACCOUNT --region us-east-1 \
+    --account $ACCOUNT --for operator > /tmp/vega4d-operator.json
+aws iam put-user-policy --user-name vega4d-operator --policy-name vega4d-operator \
+    --policy-document file:///tmp/vega4d-operator.json
 ```
+
+Never run campaigns as the account root user: both `aws_batch_setup.sh` and
+`submit_campaign.py` refuse to.
 
 ## 2. Compute environment + queue (once)
 
-Spot **Graviton (arm64)** — it must match the image architecture that
-`scripts/aws_bootstrap.sh` builds, or every child dies with "exec format
-error"; `scripts/aws_batch_setup.sh` creates all of this for you. 1-vCPU/2-GB
-children pack densely onto whatever spot capacity is cheapest:
+Use the script — it creates the bucket, the roles, the compute environment and
+the queue idempotently, in the region of `aws/aws_config.yaml`, with instance
+types that match `batch.image_arch` (Graviton for arm64 images built on
+Apple Silicon or a Graviton builder; `VEGA4D_ARCH=amd64` for x86):
 
 ```bash
-aws batch create-compute-environment \
-  --compute-environment-name vega4d-spot-ce \
-  --type MANAGED \
-  --compute-resources type=SPOT,allocationStrategy=SPOT_PRICE_CAPACITY_OPTIMIZED,\
-minvCpus=0,maxvCpus=256,desiredvCpus=0,instanceTypes=c7g,m7g,c6g,m6g,\
-subnets=subnet-XXXX,securityGroupIds=sg-XXXX,\
-instanceRole=arn:aws:iam::YOUR_ACCOUNT_ID:instance-profile/ecsInstanceRole \
-  --service-role arn:aws:iam::YOUR_ACCOUNT_ID:role/aws-service-role/batch.amazonaws.com/AWSServiceRoleForBatch
-
-aws batch create-job-queue --job-queue-name vega4d-queue --priority 1 \
-  --compute-environment-order order=1,computeEnvironment=vega4d-spot-ce
+bash scripts/aws_batch_setup.sh --dry-run        # prints every command
+bash scripts/aws_batch_setup.sh                  # region from the config; maxvCpus 256
 ```
 
-Notes: `maxvCpus` caps parallelism (256 ⇒ 256 concurrent windows); instances
-need ≥ 30 GB EBS or ECS AMI defaults to hold the ~7 GB image; spot
-interruptions are absorbed by `batch.retries` (each window is idempotent —
-fixed seed, same output name).
+Do **not** use the `instanceTypes=optimal` recipe from older versions of this
+README: `optimal` is x86 and an arm64 image fails on it with `exec format
+error` on every child. `submit_campaign.py` checks the image architecture
+against the queue's compute environments before submitting.
+
+Notes: `maxvCpus` caps parallelism but your **Spot vCPU quota** caps it first
+(new accounts: 32; request 256 under Service Quotas → EC2 → *All Standard
+Spot Instance Requests*, code L-34B43A08). Instances need ≥ 30 GB EBS (the
+ECS-optimized AMI default) for the ~7 GB image. Spot interruptions are retried
+(`evaluateOnExit` retries only infrastructure failures; a child that fails on
+its own exits for good).
 
 ## 3. Configure
 
@@ -133,42 +137,44 @@ aws logs tail /aws/batch/job --follow          # container stdout/stderr
 
 ```bash
 python aws/fetch_results.py --config aws/aws_config.yaml --dest data/hits
-# exit 2 + report if any hits/meta pair is missing, truncated, or invalid
+# exit 2: integrity problems (truncated gzip, bad/missing sidecar)
+# exit 3: incomplete — some submitted (scene, window) pairs never came back;
+#         the missing ones are written to data/hits/_missing_tasks.json
+python aws/submit_campaign.py --config aws/aws_config.yaml --manifest <scene manifest> \
+    --campaign <campaign> --resubmit-tasks data/hits/_missing_tasks.json   # same seeds -> same outputs
 vega4d-featurize --scenes data/scenes --hits data/hits --out data/datasets
 ```
 
-## 8. Cost math
+The expected task set comes from `campaign_runs/<campaign>-<digest>.json`,
+written by `submit_campaign.py` at submission (or pass `--tasks s3://...`).
 
-**Anchor (measured, paper 1):** 900 volumes × 5,000 muons = **4.5 M muons ≈
-$30** on 1-vCPU / 2-GB AWS Batch jobs (spot, `optimal` mix) ⇒ **≈ $6.7 per
-million muons, all-in**. Everything below scales that anchor linearly in total
-primaries: `cost ≈ $6.7e-6 × N_scenes × K_windows × N_muons`.
+## 8. Cost math — two models, measure before you believe either
 
-| campaign | trajectories × steps × windows | muons/window | total muons | × paper-1 | linear est. | expected range (spot) |
-|---|---|---|---|---|---|---|
-| demo (`configs/campaign_demo.yaml`) | 2 × 4 × 2 = 16 | 2,000 | 3.2 × 10⁴ | 0.007× | $0.2 | < $1 |
-| pilot | 20 × 12 × 4 = 960 | 5,000 | 4.8 × 10⁶ | 1.1× | $32 | $15 – 65 |
-| mid | 100 × 12 × 4 = 4,800 | 10,000 | 4.8 × 10⁷ | 10.7× | $320 | $150 – 650 |
-| full (paper 2 target) | 300 × 12 × 4 = 14,400 | 20,000 | 2.88 × 10⁸ | 64× | $1,920 | **$500 – 2,000** |
+**Model (b), the paper-1 billed anchor:** 900 volumes × 5,000 muons = 4.5 M
+muons ≈ $30, i.e. ≈ $6.7 per million primaries. At 5,000 muons per child that
+figure is dominated by *per-child overhead* (image pull, container start,
+Geant4 dataset initialisation — minutes each), not by physics. Scaling it
+linearly to 10⁸–10⁹ primaries overstates the cost by an order of magnitude.
 
-Assumptions (all explicit — re-derive if any changes):
+**Model (a), throughput:** at the paper-1 anchor of ~25 muons/s/core and
+$0.015–0.03 per Graviton Spot core-hour, 1 M primaries cost ≈ $0.17–0.33 —
+*if* the full Gaisser spectrum with showers really runs at 25 muons/s in this
+app, which has never been measured.
 
-1. **Linear scaling in muons** from the measured $30 anchor; per-muon CPU cost
-   comparable to paper 1. The full Gaisser spectrum (0.2–500 GeV) tracks more
-   energetic muons and larger showers than paper-1's 4 GeV mode — up to
-   ~1.5–2× per muon — while newer spot instance generations are typically
-   cheaper per delivered core-hour than the paper-1 mix; the two effects
-   partially cancel. The range brackets both plus spot-price variance.
-2. 1 vCPU / 2 GB children; per-child overhead (scene download, S3 upload,
-   process start) is amortized for ≥ 5,000 muons/window; image pull is
-   per-instance, not per-child.
-3. `retries: 2` re-runs of spot-interrupted children: budget a few % extra.
-4. Excluded fixed costs: ECR storage (~$0.70/month for a 7 GB image), S3
-   storage (full campaign results are tens of GB, ~$0.02/GB-month), CloudWatch
-   logs (a few $), and download egress (~$0.09/GB ⇒ roughly $5–10 for a full
-   campaign if you pull results out of AWS; $0 if you featurize in-region).
-5. The 14,400-task full campaign fits in two array jobs (10,000-child limit);
-   `submit_campaign.py` chunks automatically.
+`submit_campaign.py` prints both for every campaign. The rehearsal in
+`docs/AWS_LAUNCH_RUNBOOK.md` (step 9) measures the real muons/s and the real
+bill; put the measured throughput into `batch.geant4_muons_per_sec` and read
+Cost Explorer the next day before launching the gold tier.
 
-Rule of thumb: **check the dry-run's "total primaries" line and multiply by
-$6.7 per million** before submitting anything.
+| campaign (Batch = Geant4 only)            | children | primaries | model (a)   | model (b) |
+|-------------------------------------------|----------|-----------|-------------|-----------|
+| rehearsal: 6 calib blocks × 1 × 20,000    | 6        | 1.2 × 10⁵ | < $1        | ~$1       |
+| calibration: 6 blocks × 40 × 500,000      | 240      | 1.2 × 10⁸ | $20–40      | ~$800     |
+| gold: 72 scenes × 10 × 500,000            | 720      | 3.6 × 10⁸ | $60–120     | ~$2,400   |
+| ~~full_v1 Geant4 bulk~~ (superseded)      | 14,400   | 2.9 × 10⁸ | —           | —         |
+
+Excluded fixed costs: ECR storage (~$0.70/month for a 7 GB image), S3
+(tens of GB, ~$0.02/GB-month), CloudWatch logs (a few $), egress ~$0.09/GB if
+you pull results out of AWS (~$2 for the gold tier; $0 if you featurize
+in-region). The fast-engine bulk (`configs/campaign_bulk_fastsim.yaml`) does
+not go through Batch at all.

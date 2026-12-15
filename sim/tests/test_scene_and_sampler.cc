@@ -181,6 +181,17 @@ void testSceneParsingAndValidation() {
   CHECK_THROWS(vega4d::parseScene(
       mutate("\"center_mm\": [0.0, 0.0, 120.0]", "\"center_mm\": [0.0, 0.0, 2000.0]"),
       "outside"));
+  //     A protruding defect is flagged as such (this is the shape of the 64
+  //     crack/delamination scenes of full_v1 that the pre-2026-10-20 validator
+  //     rejected); defects well inside the block are not.
+  {
+    const vega4d::Scene sp = vega4d::parseScene(
+        mutate("\"center_mm\": [0.0, 0.0, 120.0]", "\"center_mm\": [0.0, 0.0, 495.0]"),
+        "protrude");
+    CHECK(vega4d::defectProtrudesBlock(sp.defects[0], sp.world.block_half_mm));
+    CHECK(!vega4d::defectProtrudesBlock(sp.defects[1], sp.world.block_half_mm));
+    CHECK(!vega4d::defectProtrudesBlock(s.defects[0], s.world.block_half_mm));
+  }
   // (h) malformed JSON
   CHECK_THROWS(vega4d::parseScene("{\"schema_version\": ", "truncated"));
   // (i) missing file

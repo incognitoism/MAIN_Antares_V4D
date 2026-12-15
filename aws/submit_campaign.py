@@ -2,8 +2,8 @@
 """Submit a Vega-4D Geant4 simulation campaign to AWS Batch.
 
 Reads the scene manifest written by ``vega4d-genscenes``
-(``campaign_manifest.json``: ``trajectories[].scenes[]`` entries carrying
-``scene_id`` + ``scene_file``) and ``aws/aws_config.yaml``, then:
+(``campaign_manifest.json``: entries carrying ``scene_id`` + scene path) and
+``aws/aws_config.yaml``, then:
 
 1. uploads ("syncs", size-based skip) every scene JSON to
    ``s3://<bucket>/<scenes_prefix>/<campaign>/<scene_id>.json``;
@@ -90,44 +90,70 @@ def load_manifest(path: Path, *, allow_missing_scene_files: bool,
                   limit_trajectories: int | None = None) -> list[tuple[str, Path]]:
     """Return [(scene_id, local_scene_path), ...] from campaign_manifest.json.
 
-    Primary shape is what ``vega4d-genscenes`` / ``scripts/genscenes_chunked.py``
-    write: ``{"trajectories": [{"scenes": [{"scene_id", "scene_file", ...}]}]}``
-    (``limit_trajectories`` keeps only the first N trajectories — pilot slices).
-    Also tolerated: a top-level list, or a dict with a 'scenes' / 'entries'
-    list; each entry a dict with 'scene_id' (or 'id') and a scene path under
-    'scene_file' / 'scene' / 'scene_path' / 'path' / 'scene_json' / 'file', or
-    a bare path string. Relative paths resolve against the manifest's
-    directory first, then the CWD.
+    Tolerant to reasonable manifest shapes: a top-level list, or a dict with a
+    'scenes' / 'entries' list; each entry a dict with 'scene_id' (or 'id') and
+    a scene path under 'scene' / 'scene_path' / 'path' / 'scene_json' / 'file',
+    or a bare path string. The nested ``trajectories[].scenes[]`` layout written
+    by ``vega4d-genscenes`` is flattened in manifest order; ``limit_trajectories``
+    keeps only its first N trajectories (pilot slices). Relative paths resolve
+    against the manifest's directory first, then the CWD.
     """
     if not path.is_file():
         raise SystemExit(f"manifest not found: {path} (run vega4d-genscenes first)")
     data = json.loads(path.read_text())
 
-    if isinstance(data, list):
-        entries = data
-    elif isinstance(data, dict) and isinstance(data.get("trajectories"), list):
-        # Layout written by vega4d-genscenes / scripts/genscenes_chunked.py:
-        # trajectories[].scenes[] with 'scene_file' relative to the manifest dir.
-        trajs = data["trajectories"]
-        if limit_trajectories is not None:
-            if limit_trajectories < 1:
-                raise SystemExit("--limit-trajectories must be >= 1")
-            trajs = trajs[:limit_trajectories]
-        entries = [s for t in trajs for s in (t.get("scenes") or [])]
-    elif isinstance(data, dict):
-        if limit_trajectories is not None:
+    nested = isinstance(data, dict) and isinstance(data.get("trajectories"), list)
+    if limit_trajectories is not None:
+        if limit_trajectories < 1:
+            raise SystemExit("--limit-trajectories must be >= 1")
+        if not nested:
             raise SystemExit(f"{path}: --limit-trajectories needs the vega4d-genscenes "
                              "'trajectories' manifest layout")
+        data = dict(data)
+        data["trajectories"] = data["trajectories"][:limit_trajectories]
+
+    if isinstance(data, list):
+        entries = data
+    elif nested and not any(isinstance(data.get(k), list)
+                            for k in ("scenes", "entries", "manifest", "items")):
+        entries = []
+        for traj in data["trajectories"]:
+            if not isinstance(traj, dict):
+                raise SystemExit(f"{path}: malformed trajectory entry: {traj!r}")
+            for sc in traj.get("scenes") or []:
+                if not isinstance(sc, dict):
+                    raise SystemExit(f"{path}: malformed scene entry: {sc!r}")
+                entries.append({"scene_id": sc.get("scene_id"),
+                                "scene": sc.get("scene_file") or sc.get("scene")})
+    elif isinstance(data, dict):
         for key in ("scenes", "entries", "manifest", "items"):
             if isinstance(data.get(key), list):
                 entries = data[key]
                 break
         else:
-            raise SystemExit(
-                f"{path}: could not find a scene list (expected a 'trajectories' list "
-                "as written by vega4d-genscenes, a top-level list, or a "
-                "'scenes'/'entries' key)"
-            )
+            # Nested form written by ``vega4d-genscenes`` (scenes/io.py):
+            #   {"trajectories": [{"trajectory_id", "degradation_kind", "seed",
+            #                      "scenes": [{"scene_id", "scene_file", ...}, ...]}, ...]}
+            # Flatten it to one entry per scene, in manifest order (so array
+            # task indices, and therefore per-task seeds, are reproducible).
+            if isinstance(data.get("trajectories"), list):
+                entries = []
+                for traj in data["trajectories"]:
+                    if not isinstance(traj, dict):
+                        raise SystemExit(f"{path}: malformed trajectory entry: {traj!r}")
+                    for sc in traj.get("scenes", []):
+                        if not isinstance(sc, dict):
+                            raise SystemExit(f"{path}: malformed scene entry: {sc!r}")
+                        entries.append({
+                            "scene_id": sc.get("scene_id"),
+                            "scene": sc.get("scene_file") or sc.get("scene"),
+                        })
+            else:
+                raise SystemExit(
+                    f"{path}: could not find a scene list "
+                    "(expected top-level list, a 'scenes'/'entries' key, "
+                    "or the nested 'trajectories' form written by vega4d-genscenes)"
+                )
     else:
         raise SystemExit(f"{path}: unexpected JSON type {type(data).__name__}")
 
@@ -139,7 +165,7 @@ def load_manifest(path: Path, *, allow_missing_scene_files: bool,
         elif isinstance(entry, dict):
             scene_id = entry.get("scene_id") or entry.get("id")
             raw = (entry.get("scene_file") or entry.get("scene") or entry.get("scene_path")
-                   or entry.get("path") or entry.get("scene_json") or entry.get("file"))
+                   or entry.get("scene_json") or entry.get("file"))
             if scene_id is None and raw is not None:
                 scene_id = Path(str(raw)).stem
             if raw is None and scene_id is not None:
@@ -205,6 +231,13 @@ def tasks_manifest_bytes(campaign: str, tasks: list[dict]) -> bytes:
     return json.dumps(doc, indent=1).encode()
 
 
+def timeout_seconds(b: dict) -> int:
+    """Per-attempt wall-clock cap: batch.timeout_seconds if set, else batch.timeout_hours (12 h)."""
+    if b.get("timeout_seconds") is not None:
+        return int(b["timeout_seconds"])
+    return int(float(b.get("timeout_hours", 12)) * 3600)
+
+
 def build_job_definition(cfg: dict, image: str, muons: int) -> dict:
     b = cfg["batch"]
     container = {
@@ -220,6 +253,10 @@ def build_job_definition(cfg: dict, image: str, muons: int) -> dict:
         "environment": [
             {"name": "AWS_DEFAULT_REGION", "value": cfg["region"]},
             {"name": "AWS_REGION", "value": cfg["region"]},
+            # Geant4 is built multithreaded; without this it sizes its thread
+            # pool from the HOST core count (e.g. 64) inside a 1-vCPU cgroup.
+            {"name": "G4FORCENUMBEROFTHREADS", "value": str(b.get("vcpus", 1))},
+            {"name": "OMP_NUM_THREADS", "value": str(b.get("vcpus", 1))},
         ],
     }
     if b.get("job_role_arn"):
@@ -237,20 +274,24 @@ def build_job_definition(cfg: dict, image: str, muons: int) -> dict:
             "seed": "1",
         },
         "containerProperties": container,
-        # Retry ONLY Spot reclamations (statusReason "Host EC2 (instance i-...)
-        # terminated"); any other failure exits immediately, so a code bug does
-        # not re-run 14,400 children `attempts` times. Pattern from the AWS Batch
-        # user guide ("Automated job retries").
+        # Retry ONLY infrastructure failures (Spot reclamation, instance
+        # termination, image-pull hiccups). A child that exits non-zero on its
+        # own (bad scene, engine crash, incomplete window) exits for good —
+        # re-running deterministic failures across every child only burns money.
         "retryStrategy": {
-            "attempts": int(b.get("retries", 3)),
+            "attempts": max(1, int(b.get("retries", 3))),
             "evaluateOnExit": [
                 {"onStatusReason": "Host EC2*", "action": "RETRY"},
+                {"onStatusReason": "*Spot*", "action": "RETRY"},
+                {"onReason": "CannotPullContainerError*", "action": "RETRY"},
+                {"onReason": "DockerTimeoutError*", "action": "RETRY"},
                 {"onReason": "*", "action": "EXIT"},
             ],
         },
-        # Per-attempt wall-clock cap: a hung child must not run until Spot
-        # reclaims the host. 2 h is ~8x a 20k-muon window at 25 muons/s/core.
-        "timeout": {"attemptDurationSeconds": int(b.get("timeout_seconds", 7200))},
+        # A window that runs longer than this is killed (and, being a non-Spot
+        # failure, not retried). Size it to ~3x the expected per-window time.
+        # batch.timeout_seconds, when set, wins over batch.timeout_hours.
+        "timeout": {"attemptDurationSeconds": timeout_seconds(b)},
         "platformCapabilities": ["EC2"],
         "propagateTags": True,
         "tags": {"project": "vega4d"},
@@ -339,6 +380,60 @@ def preflight(session, cfg: dict, image: str, bucket: str) -> None:
     log(f"preflight ok: account {account}, region {cfg['region']}, queue {queue}, bucket {bucket}")
 
 
+ARM_FAMILIES = ("a1", "c6g", "c7g", "c8g", "m6g", "m7g", "m8g", "r6g", "r7g", "r8g",
+                "t4g", "c6gn", "c7gn", "im4gn", "is4gen", "x2gd", "g5g", "hpc7g")
+
+
+def _family(instance_type: str) -> str:
+    return instance_type.split(".")[0].lower()
+
+
+def preflight_architecture(batch, cfg: dict) -> None:
+    """Refuse to submit an image onto a compute environment of the other CPU architecture.
+
+    ``batch.image_arch`` (arm64 | amd64, default arm64 — Apple-Silicon / Graviton
+    builds) is compared with the instance-type families of every compute
+    environment behind the queue. A mismatch produces 'exec format error' on
+    every child, after the instances have been paid for.
+    """
+    want = str(cfg["batch"].get("image_arch", "arm64")).lower()
+    if want not in ("arm64", "amd64"):
+        raise SystemExit("batch.image_arch must be 'arm64' or 'amd64'")
+    q = batch.describe_job_queues(jobQueues=[cfg["batch"]["job_queue"]])["jobQueues"]
+    if not q:
+        raise SystemExit(f"job queue '{cfg['batch']['job_queue']}' not found in {cfg['region']}")
+    if q[0].get("state") != "ENABLED" or q[0].get("status") not in ("VALID", None):
+        raise SystemExit(f"job queue state/status is {q[0].get('state')}/{q[0].get('status')}")
+    ce_names = [c["computeEnvironment"].split("/")[-1] for c in q[0]["computeEnvironmentOrder"]]
+    ces = batch.describe_compute_environments(computeEnvironments=ce_names)["computeEnvironments"]
+    for ce in ces:
+        types = [t for t in ce.get("computeResources", {}).get("instanceTypes", [])]
+        if not types or any(t.lower() == "optimal" for t in types):
+            arch = "amd64"   # 'optimal' = x86 C/M/R families
+        else:
+            fams = {_family(t) for t in types}
+            arm = {f for f in fams if f in ARM_FAMILIES or f.endswith("g") or f.endswith("gn") or f.endswith("gd")}
+            if arm and arm != fams:
+                raise SystemExit(f"compute environment {ce['computeEnvironmentName']} mixes arm64 and x86 "
+                                 f"instance types {sorted(fams)}; use one architecture")
+            arch = "arm64" if arm else "amd64"
+        if arch != want:
+            raise SystemExit(
+                f"architecture mismatch: image is {want} (batch.image_arch) but compute environment "
+                f"{ce['computeEnvironmentName']} runs {arch} instance types {types}. "
+                "Rebuild the image for that architecture or recreate the compute environment "
+                "(VEGA4D_ARCH=... scripts/aws_batch_setup.sh).")
+        log(f"architecture preflight OK: image {want}, compute environment "
+            f"{ce['computeEnvironmentName']} {arch} ({', '.join(types) or 'optimal'})")
+
+
+def write_run_record(path: Path, record: dict) -> None:
+    """Keep a local copy of what was submitted so fetch_results can check completeness offline."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(record, indent=1))
+    log(f"run record written: {path}")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -356,9 +451,6 @@ def main(argv: list[str] | None = None) -> int:
                         help="override campaign.muons_per_window (N per window)")
     parser.add_argument("--seed", type=int, default=None,
                         help="override campaign.base_seed")
-    parser.add_argument("--limit-trajectories", type=int, default=None,
-                        help="use only the first N trajectories of the manifest "
-                             "(pilot slices; combine with --campaign)")
     parser.add_argument("--job-name", default=None,
                         help="Batch job name (default: vega4d-<campaign>-<utc timestamp>)")
     parser.add_argument("--no-sync", action="store_true",
@@ -368,6 +460,13 @@ def main(argv: list[str] | None = None) -> int:
                              "use the latest active one")
     parser.add_argument("--dry-run", action="store_true",
                         help="print all payloads; make no AWS calls")
+    parser.add_argument("--limit-trajectories", type=int, default=None,
+                        help="use only the first N trajectories of the manifest "
+                             "(pilot slices; combine with --campaign)")
+    parser.add_argument("--resubmit-tasks", default=None,
+                        help="repair run: submit only the tasks listed in this tasks-manifest "
+                             "(e.g. <dest>/_missing_tasks.json from fetch_results.py); "
+                             "seeds and windows are kept, so outputs are identical to a first run")
     args = parser.parse_args(argv)
 
     cfg = load_config(Path(args.config))
@@ -383,7 +482,23 @@ def main(argv: list[str] | None = None) -> int:
     scenes = load_manifest(Path(args.manifest), allow_missing_scene_files=args.dry_run,
                            limit_trajectories=args.limit_trajectories)
 
-    tasks = build_tasks(scenes, cfg, campaign, windows, muons, base_seed)
+    if args.resubmit_tasks:
+        repair = json.loads(Path(args.resubmit_tasks).read_text())["tasks"]
+        wanted = {t["scene_id"] for t in repair}
+        scenes = [sc for sc in scenes if sc[0] in wanted]
+        missing_scenes = wanted - {sc[0] for sc in scenes}
+        if missing_scenes:
+            raise SystemExit(f"repair set names scenes absent from {args.manifest}: "
+                             f"{sorted(missing_scenes)[:5]} ...")
+        tasks = []
+        for i, t in enumerate(repair):
+            t2 = dict(t)
+            t2["index"] = i            # array index is per submission; seed/window are kept
+            tasks.append(t2)
+        log(f"repair run: {len(tasks)} task(s) from {args.resubmit_tasks} "
+            f"({len(scenes)} scene(s)); seeds/windows preserved")
+    else:
+        tasks = build_tasks(scenes, cfg, campaign, windows, muons, base_seed)
     manifest_bytes = tasks_manifest_bytes(campaign, tasks)
     digest = hashlib.sha256(manifest_bytes).hexdigest()[:12]
     campaigns_prefix = cfg["s3"]["campaigns_prefix"].strip("/")
@@ -396,9 +511,25 @@ def main(argv: list[str] | None = None) -> int:
     submissions = build_submissions(cfg, campaign, len(tasks), tasks_s3,
                                     job_def["jobDefinitionName"], job_name)
 
+    total = len(tasks) * muons
+    mups = float(cfg["batch"].get("geant4_muons_per_sec", 25.0))
+    core_h = total / mups / 3600.0
     log(f"campaign '{campaign}': {len(scenes)} scenes x {windows} windows "
-        f"= {len(tasks)} tasks ({muons} muons each, "
-        f"{len(tasks) * muons:,} primaries total)")
+        f"= {len(tasks)} tasks ({muons} muons each, {total:,} primaries total)")
+    # Two cost models disagree by ~20x and only a measured pilot settles it:
+    #  (a) throughput model: 25 mu/s/core (paper-1 anchor, unmeasured for this
+    #      app) at $0.015-0.03 per Graviton-Spot core-hour;
+    #  (b) paper-1 billed anchor: $6.7 per million primaries all-in (README §8).
+    # Read Cost Explorer the day after the rehearsal and replace both.
+    log(f"budget (a) at {mups:g} muons/s/core: {core_h:,.0f} core-hours -> "
+        f"~${core_h * 0.015:,.0f}-{core_h * 0.03:,.0f} Graviton Spot; "
+        f"(b) at the paper-1 billed anchor $6.7/M primaries: ~${total * 6.7e-6:,.0f}. "
+        f"Per-window wall time ~{muons / mups / 3600.0:.1f} h at (a) "
+        f"(timeout {timeout_seconds(cfg['batch']) / 3600.0:g} h)")
+    if muons / mups / 3600.0 > 0.8 * timeout_seconds(cfg["batch"]) / 3600.0:
+        raise SystemExit("per-window wall time exceeds 80% of batch.timeout_hours: "
+                         "split into more, smaller windows (same exposure, Spot-friendlier) "
+                         "or raise timeout_hours")
 
     if args.dry_run:
         heading("config")
@@ -421,16 +552,26 @@ def main(argv: list[str] | None = None) -> int:
         print("\nDRY RUN: no AWS calls were made.")
         return 0
 
-    if "123456789012" in image or "123456789012" in str(cfg["batch"].get("job_role_arn", "")):
-        raise SystemExit(f"{args.config}: still contains the placeholder account id 123456789012 "
-                         "in ecr_image / batch.job_role_arn — fill in the values printed by "
-                         "scripts/aws_batch_setup.sh and scripts/aws_bootstrap.sh first")
+    cfg_text = Path(args.config).read_text()
+    if "123456789012" in image or "123456789012" in cfg_text or "YOUR_" in cfg_text:
+        raise SystemExit("config still contains placeholder values (123456789012 / YOUR_...) "
+                         "in ecr_image / batch.job_role_arn or elsewhere. "
+                         "Fill in aws/aws_config.yaml before a real submission.")
+    if f".dkr.ecr.{cfg['region']}.amazonaws.com/" not in image:
+        raise SystemExit(f"ecr_image '{image}' is not in region {cfg['region']} "
+                         "(ECR repositories are regional; one region everywhere)")
 
     import boto3  # deferred so --dry-run never needs it
     session = boto3.session.Session(region_name=cfg["region"])
     s3 = session.client("s3")
     batch = session.client("batch")
+    sts = session.client("sts")
+    caller = sts.get_caller_identity()["Arn"]
+    if caller.endswith(":root"):
+        raise SystemExit(f"refusing to submit as the account root user ({caller}); "
+                         "use a scoped IAM user/role (aws/README.md §1)")
     preflight(session, cfg, image, bucket)
+    preflight_architecture(batch, cfg)
 
     if args.no_sync:
         log("scene sync skipped (--no-sync)")
@@ -457,9 +598,15 @@ def main(argv: list[str] | None = None) -> int:
         arr = sub.get("arrayProperties", {}).get("size", 1)
         log(f"submitted {resp['jobName']} (jobId={resp['jobId']}, children={arr})")
 
-    print(json.dumps({"campaign": campaign, "job_ids": job_ids,
-                      "tasks": len(tasks), "tasks_s3": tasks_s3,
-                      "results_s3": tasks[0]["out_s3"]}, indent=2))
+    record = {"campaign": campaign, "job_ids": job_ids, "job_name": job_name,
+              "tasks": len(tasks), "tasks_s3": tasks_s3, "tasks_key": tasks_key,
+              "results_s3": tasks[0]["out_s3"], "region": cfg["region"],
+              "job_definition": job_definition, "image": image,
+              "windows": windows, "muons_per_window": muons, "base_seed": base_seed,
+              "submitted_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+              "manifest": str(Path(args.manifest).resolve())}
+    write_run_record(Path("campaign_runs") / f"{campaign}-{digest}.json", record)
+    print(json.dumps(record, indent=2))
     log("monitor:  aws batch list-jobs --job-queue "
         f"{cfg['batch']['job_queue']} --array-job-id {job_ids[0]}")
     log(f"fetch:    python aws/fetch_results.py --config {args.config} --campaign {campaign}")

@@ -84,7 +84,12 @@ require_uint() {  # require_uint NAME VALUE
 }
 
 # run_window SCENE_FILE OUT_DIR SCENE_ID WINDOW NMUONS SEED [GENERATOR]
-# Prints the produced hits path on stdout; logs go to stderr.
+# Prints ONLY the produced hits path on stdout; everything else (our logs and
+# the engine's own stdout banner/progress lines) goes to stderr. Callers
+# capture stdout with $(...), so the engine must never write to it.
+# Fails (non-zero) unless the window is complete: hits present and a valid
+# gzip stream, sidecar present with n_primaries equal to the request. This is
+# what stops a crashed engine from uploading a truncated window.
 run_window() {
     local scene_file="$1" out_dir="$2" scene_id="$3" window="$4" nmuons="$5" seed="$6" generator="${7:-}"
     local wtag hits meta
@@ -98,13 +103,28 @@ run_window() {
     # The engine chatters on stdout, but this function's stdout is reserved for
     # the produced path (callers capture it with $(...)): send the engine to
     # stderr and fail loudly on a non-zero exit (errexit alone does not stop a
-    # command substitution).
-    "${cmd[@]}" 1>&2 || die "vega4d_sim failed (rc=$?)"
+    # command substitution). Stale outputs are removed first so a crashed
+    # engine can never leave a previous window's files behind.
+    rm -f "$hits" "${hits%.csv.gz}.meta.json"
+    "${cmd[@]}" 1>&2 || die "vega4d_sim failed (rc=$?) for ${scene_id} ${wtag}"
     [[ -f "$hits" ]] || die "engine did not produce ${hits}"
+    gzip -t "$hits" 2>/dev/null || die "hits file ${hits} is not a complete gzip stream"
     meta="${hits%.csv.gz}.meta.json"
     # The sidecar is written last by the engine, so it is the completion marker
     # (CONTRACTS.md §6): without it the hits file may be truncated.
     [[ -f "$meta" ]] || die "engine did not produce the sidecar ${meta}"
+    python3 - "$meta" "$nmuons" "$seed" <<'PYEOF' 1>&2 || die "sidecar ${meta} failed validation"
+import json, sys
+m = json.load(open(sys.argv[1]))
+n_req, seed_req = int(sys.argv[2]), int(sys.argv[3])
+n = int(m.get("n_primaries", -1))
+if n != n_req:
+    raise SystemExit(f"n_primaries {n} != requested {n_req} (truncated or wrong window)")
+if int(m.get("seed", -1)) != seed_req:
+    raise SystemExit(f"seed {m.get('seed')} != requested {seed_req}")
+if "equivalent_livetime_days" not in m:
+    raise SystemExit("equivalent_livetime_days missing")
+PYEOF
     printf '%s\n' "$hits"
 }
 

@@ -46,7 +46,42 @@ def build_parser() -> argparse.ArgumentParser:
                    help="in-block substep length [mm] (default 10)")
     p.add_argument("--no-secondaries", action="store_true",
                    help="disable the parameterized secondary model")
+    p.add_argument("--manifest", default=None,
+                   help="campaign_manifest.json (full or sliced): simulate only its scenes")
+    p.add_argument("--jobs", type=int, default=1,
+                   help="scenes simulated concurrently (default 1 = serial)")
     return p
+
+
+def _scenes_from_manifest(manifest_path: Path) -> list[Path]:
+    """Scene files listed in a genscenes manifest (nested 'trajectories' form or flat list)."""
+    data = json.loads(manifest_path.read_text())
+    entries: list = []
+    if isinstance(data, dict) and isinstance(data.get("trajectories"), list):
+        for traj in data["trajectories"]:
+            entries.extend(traj.get("scenes", []))
+    elif isinstance(data, dict):
+        for key in ("scenes", "entries", "manifest", "items"):
+            if isinstance(data.get(key), list):
+                entries = data[key]
+                break
+    elif isinstance(data, list):
+        entries = data
+    out: list[Path] = []
+    for e in entries:
+        raw = e if isinstance(e, str) else (
+            e.get("scene_file") or e.get("scene") or e.get("scene_path") or e.get("path")
+            or (f"{e['scene_id']}.json" if e.get("scene_id") else None)
+        )
+        if raw is None:
+            raise SystemExit(f"{manifest_path}: manifest entry without a scene path: {e!r}")
+        q = Path(raw)
+        if not q.is_absolute():
+            q = manifest_path.parent / q
+        if not q.is_file():
+            raise SystemExit(f"{manifest_path}: scene file not found: {q}")
+        out.append(q)
+    return out
 
 
 def _is_scene_json(path: Path) -> bool:
@@ -96,7 +131,9 @@ def main(argv: list[str] | None = None) -> int:
     zen_max_deg = float(gen_cfg.get("zenith_max_deg", 70.0))
 
     scenes_path = Path(args.scenes)
-    if scenes_path.is_dir():
+    if args.manifest:
+        scene_files = _scenes_from_manifest(Path(args.manifest))
+    elif scenes_path.is_dir():
         scene_files = sorted(p for p in scenes_path.glob("*.json") if _is_scene_json(p))
     else:
         scene_files = [scenes_path]
@@ -104,22 +141,33 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: no scene JSONs found under {scenes_path}", file=sys.stderr)
         return 1
 
+    kwargs = dict(
+        n_muons=n_muons,
+        n_windows=n_windows,
+        seed=seed,
+        generator=generator,
+        step_mm=args.step_mm,
+        e_range_gev=e_range_gev,
+        zen_max_deg=zen_max_deg,
+        with_secondaries=not args.no_secondaries,
+    )
+
     total = 0
-    for sp in scene_files:
-        written = simulate_scene(
-            sp,
-            args.out,
-            n_muons=n_muons,
-            n_windows=n_windows,
-            seed=seed,
-            generator=generator,
-            step_mm=args.step_mm,
-            e_range_gev=e_range_gev,
-            zen_max_deg=zen_max_deg,
-            with_secondaries=not args.no_secondaries,
-        )
-        total += len(written) // 2
-        print(f"[vega4d-simulate] {sp.name}: {len(written) // 2} window(s) -> {args.out}")
+    if args.jobs and args.jobs > 1:
+        from concurrent.futures import ProcessPoolExecutor, as_completed
+
+        with ProcessPoolExecutor(max_workers=args.jobs) as ex:
+            futs = {ex.submit(simulate_scene, sp, args.out, **kwargs): sp for sp in scene_files}
+            for fut in as_completed(futs):
+                sp = futs[fut]
+                written = fut.result()
+                total += len(written) // 2
+                print(f"[vega4d-simulate] {sp.name}: {len(written) // 2} window(s) -> {args.out}")
+    else:
+        for sp in scene_files:
+            written = simulate_scene(sp, args.out, **kwargs)
+            total += len(written) // 2
+            print(f"[vega4d-simulate] {sp.name}: {len(written) // 2} window(s) -> {args.out}")
     print(
         f"[vega4d-simulate] done: {len(scene_files)} scene(s), {total} window file pair(s), "
         f"{n_muons} muons/window, seed {seed}, generator {generator}"

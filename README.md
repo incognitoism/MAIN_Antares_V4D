@@ -30,3 +30,13 @@ pytest
 Geant4 engine: see `docs/BUILD.md` (Docker) and `docs/AWS.md` (Batch campaigns).
 
 Read `CONTRACTS.md` before changing anything.
+
+**Launching on AWS (2026-10-20):** `docs/AWS_LAUNCH_RUNBOOK.md` — the step-by-step
+from account hygiene to the Geant4 gold tier, with the fixes for the five
+deployment blockers found by the October audit.
+**Campaign planning (2026-09-21):** `docs/ANTARES_EXECUTION_PLAN.md` — repo audit,
+exposure arithmetic (why `campaign_full.yaml` is superseded), the tiered campaigns
+(`configs/campaign_{pilot_fastsim,bulk_fastsim,gold_geant4}.yaml`), work packages and
+the schedule to the preprint. Tools: `scripts/slice_manifest.py`,
+`scripts/make_calibration_scenes.py`, `scripts/validate_scenes.sh`,
+`scripts/estimate_campaign.py --engine …`, `vega4d-simulate --manifest … --jobs N`.

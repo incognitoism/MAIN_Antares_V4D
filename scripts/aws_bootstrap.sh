@@ -5,11 +5,12 @@
 #   bash scripts/aws_bootstrap.sh [region] [repo-name]
 # Region precedence: argument > aws/aws_config.yaml `region:` > AWS CLI default
 # (an argument that disagrees with the YAML is an error — submit uses the YAML).
-# VEGA4D_PLATFORM (default linux/arm64) MUST match the compute environment that
-# scripts/aws_batch_setup.sh creates (Graviton); amd64 needs c7a/m7a/c6i/m6i there.
+# Architecture: VEGA4D_ARCH, else batch.image_arch in the YAML, else arm64; it MUST
+# match the compute environment scripts/aws_batch_setup.sh creates (same variable).
+# VEGA4D_PLATFORM overrides the docker platform string (default linux/<arch>).
 #
 # Prereqs: docker running with >= 30 GB free build scratch, AWS CLI v2 authenticated.
-# After this script: put the printed arm64-<sha> image URI into aws/aws_config.yaml
+# After this script: put the printed <sha> image URI into aws/aws_config.yaml
 # (ecr_image:) — the immutable tag, not :latest — then dry-run the submitter.
 set -euo pipefail
 
@@ -17,13 +18,26 @@ CFG="aws/aws_config.yaml"
 CFG_REGION=$(python3 -c "import yaml; print(yaml.safe_load(open('$CFG')).get('region') or '')" 2>/dev/null || true)
 REGION="${1:-${CFG_REGION:-$(aws configure get region 2>/dev/null || true)}}"
 REPO="${2:-vega4d}"
-PLATFORM="${VEGA4D_PLATFORM:-linux/arm64}"
+WANT_ARCH="${VEGA4D_ARCH:-$(python3 -c "import yaml; print(yaml.safe_load(open('$CFG'))['batch'].get('image_arch') or 'arm64')" 2>/dev/null || echo arm64)}"
+case "$WANT_ARCH" in arm64|amd64) ;; *) echo "VEGA4D_ARCH / batch.image_arch must be arm64 or amd64"; exit 1 ;; esac
+PLATFORM="${VEGA4D_PLATFORM:-linux/${WANT_ARCH}}"
+HOST_ARCH="$(docker version --format '{{.Server.Arch}}' 2>/dev/null || uname -m)"
+case "$HOST_ARCH" in aarch64) HOST_ARCH=arm64 ;; x86_64) HOST_ARCH=amd64 ;; esac
+if [ "$HOST_ARCH" != "$WANT_ARCH" ]; then
+  echo "WARNING: building a linux/$WANT_ARCH image on a $HOST_ARCH docker host — Geant4 under emulation"
+  echo "         takes many hours. Build on a native host instead (docs/AWS_LAUNCH_RUNBOOK.md)."
+fi
+# Geant4 from source needs ~30 GB of scratch inside the Docker VM/daemon.
+FREE_GB=$(df -Pk "${DOCKER_DATA_ROOT:-/var/lib/docker}" 2>/dev/null | awk 'NR==2{printf "%d", $4/1024/1024}' || echo "")
+if [ -n "$FREE_GB" ] && [ "$FREE_GB" -lt 30 ]; then
+  echo "WARNING: only ${FREE_GB} GB free for Docker; the Geant4 build needs ~30 GB (docker system prune -af, or use an EC2 builder)"
+fi
 [ -n "$REGION" ] || { echo "No region: pass one, set 'region:' in $CFG, or run 'aws configure'"; exit 1; }
 if [ -n "$CFG_REGION" ] && [ "$REGION" != "$CFG_REGION" ]; then
   echo "ERROR: region '$REGION' disagrees with $CFG region: '$CFG_REGION'"; exit 1
 fi
 
-ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+ACCOUNT=$(aws sts get-caller-identity --query Account --output text --region "$REGION")
 URI="${ACCOUNT}.dkr.ecr.${REGION}.amazonaws.com/${REPO}"
 
 echo "==> ECR repo ${URI}"
@@ -51,7 +65,7 @@ if ! git diff --quiet HEAD 2>/dev/null || [ -n "$(git ls-files --others --exclud
   GIT_SHA="${GIT_SHA}-dirty"
   echo "NOTE: working tree has uncommitted/untracked files; tag marked -dirty (commit for clean provenance)"
 fi
-TAG="${ARCH}-${GIT_SHA}"
+TAG="${GIT_SHA}"
 docker tag "${REPO}:latest" "${URI}:latest"
 docker tag "${REPO}:latest" "${URI}:${TAG}"
 

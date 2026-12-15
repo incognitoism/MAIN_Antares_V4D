@@ -1,0 +1,32 @@
+# TIER C — LAPTOP PILOT (fast engine) — vega4d_pilot_v1   (NOT AWS Batch)
+#
+# Exercises the whole chain (windows -> hits -> features -> detectors) on a
+# 12-trajectory slice of the existing scene set, overnight on a laptop:
+#   12 traj (2 per kind) x 12 steps x 4 windows x 1,000,000 primaries
+#   = 5.8e8 primaries -> ~18 core-h at ~8,700 mu/s (fast engine)
+#   1,000,000 thrown = 17 min of exposure per window, ~1.2 h per step.
+# Commands: docs/AWS_LAUNCH_RUNBOOK.md, step 3 (pilot). Figure 1 "the rebar
+# cancels" is produced from this tier.
+schema_version: "0.1.0"
+campaign:
+  name: vega4d_full_v1
+  seed: 42600907
+  n_trajectories: 300
+  steps_per_trajectory: 12
+  t_span_days: 3650
+  degradation_kinds: [corrosion, delamination, crack, moisture, honeycomb_static, healthy]
+windows:
+  per_step: 4
+  muons_per_window: 1000000
+generator:
+  type: gaisser_plane
+  e_min_gev: 0.2
+  e_max_gev: 500.0
+  zenith_max_deg: 70.0
+engine: fastsim
+manifests:
+  scenes: data_full/scenes_pilot/campaign_manifest.json
+paths:
+  scenes: data_full/scenes_pilot
+  hits: data_full/hits_pilot
+  datasets: data_full/datasets_pilot

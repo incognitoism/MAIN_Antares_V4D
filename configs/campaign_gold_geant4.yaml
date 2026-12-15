@@ -1,0 +1,54 @@
+# TIER A — GEANT4 "GOLD" CALIBRATION SET — vega4d_gold_v1  (runs on AWS Batch)
+#
+# Purpose: physics, not statistics. Geant4 cannot buy monitoring-scale
+# exposure (one 30-day window through the 2.4 m plane is ~2.5e9 primaries;
+# at ~25 mu/s/core that is ~28,000 core-hours PER WINDOW). So Geant4 is used
+# where the fast engine is weakest and its output calibrates the fast engine,
+# which then carries the bulk tier:
+#   1. secondary-shower yields per material (fastsim/secondaries.py is an
+#      explicit placeholder) — the "showers see chemistry" hypothesis lives
+#      or dies here;
+#   2. scattering closure vs the Highland engine and the theory bound
+#      (extends the mono-4-GeV closure in docs/THEORY.md to spectrum mode);
+#   3. absorbed / stopped-muon fraction (gate for the Stream-3 channel).
+#
+# Scenes: slice of the existing full_v1 set — first trajectory of each of the
+# six kinds, all 12 steps (72 scenes):
+#   python3 scripts/slice_manifest.py data_full/scenes/campaign_manifest.json \
+#       --per-kind 1 --out data_full/scenes/gold_manifest.json
+# plus the six uniform-material calibration blocks:
+#   python3 scripts/make_calibration_scenes.py --out data_full/scenes_calib
+#
+# Exposure design: 10 windows x 500,000 primaries = 5e6 primaries per scene
+# (1.4 h of detector exposure, ~1,200 six-plane crossings per voxel column).
+# Small windows on purpose: ~5.6 h per child at 25 mu/s keeps each child
+# well inside the 12 h timeout and cheap to lose to a Spot reclamation.
+# Budget: 720 children, ~4,000-6,000 core-h -> ~$60-180 on Graviton Spot IF the
+# engine does ~25 mu/s. MEASURE first (docs/AWS_LAUNCH_RUNBOOK.md step 6) and
+# put the number in aws/aws_config.yaml batch.geant4_muons_per_sec; if it is
+# below ~15 mu/s use 20 x 250,000 instead (same exposure, shorter children).
+schema_version: "0.1.0"
+campaign:
+  name: vega4d_full_v1            # scenes are a slice of the existing set (seed must match)
+  seed: 42600907
+  n_trajectories: 300
+  steps_per_trajectory: 12
+  t_span_days: 3650
+  degradation_kinds: [corrosion, delamination, crack, moisture, honeycomb_static, healthy]
+windows:
+  per_step: 10
+  muons_per_window: 500000
+generator:
+  type: gaisser_plane
+  e_min_gev: 0.2
+  e_max_gev: 500.0
+  zenith_max_deg: 70.0
+engine: geant4                    # vega4d_sim via docker/entrypoint.sh on AWS Batch
+batch_campaign_name: vega4d_gold_v1
+manifests:
+  scenes: data_full/scenes/gold_manifest.json
+  calibration_blocks: data_full/scenes_calib/calib_manifest.json   # 40 x 500,000 each
+paths:
+  scenes: data_full/scenes
+  hits: data_full/hits_gold
+  datasets: data_full/datasets_gold

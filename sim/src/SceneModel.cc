@@ -339,4 +339,11 @@ void validateScene(const Scene& s) {
   }
 }
 
+bool defectProtrudesBlock(const Defect& d, double blockHalfMm) {
+  const auto a = d.aabbHalfMm();
+  for (int i = 0; i < 3; ++i)
+    if (std::fabs(d.center_mm[i]) + a[i] > blockHalfMm + kSceneTolMm) return true;
+  return false;
+}
+
 }  // namespace vega4d

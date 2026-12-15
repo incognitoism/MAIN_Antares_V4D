@@ -1,40 +1,58 @@
 # AWS campaign configuration for Vega-4D.
-# Read by aws/submit_campaign.py and aws/fetch_results.py.
-# Copy/edit per campaign; every placeholder below must be replaced before a
-# real (non --dry-run) submission. See aws/README.md for the full walkthrough.
+# Read by aws/submit_campaign.py, aws/fetch_results.py and scripts/aws_batch_setup.sh.
+#
+# ONE REGION EVERYWHERE: `region` below is the source of truth. The S3 bucket,
+# the ECR repository, the Batch queue and your `aws configure` default must all
+# be in it (ECR repositories are regional). The scripts refuse to run when the
+# image URI or the CLI default disagree.
+#
+# Every placeholder (123456789012, YOUR_...) must be replaced before a real
+# submission; submit_campaign.py and aws_batch_setup.sh refuse otherwise.
+# Step-by-step: docs/AWS_LAUNCH_RUNBOOK.md.
 schema_version: "0.1.0"
 
-# Every script (scripts/aws_batch_setup.sh, scripts/aws_bootstrap.sh,
-# aws/submit_campaign.py, aws/fetch_results.py) reads the region from HERE, so
-# bucket, compute environment, queue and image all land in the same place.
-region: us-east-1
+region: us-east-1                 # deepest Graviton Spot pools; change everywhere or nowhere
 
 s3:
-  bucket: vega4d-campaigns        # must already exist and be in `region`
+  bucket: vega4d-campaigns-123456789012   # bucket names are GLOBAL: suffix your account id
   scenes_prefix: scenes           # scene JSONs   -> s3://<bucket>/scenes/<campaign>/
   results_prefix: results        # hits + meta    -> s3://<bucket>/results/<campaign>/
   campaigns_prefix: campaigns    # task manifests -> s3://<bucket>/campaigns/<campaign>/
 
-# Full ECR image URI printed by scripts/aws_bootstrap.sh. Use the immutable
-# arm64-<git sha> tag (not :latest) so every child of a campaign runs the same
-# build; the architecture must match the compute environment (Graviton/arm64).
+# Full ECR image URI printed by scripts/aws_bootstrap.sh. Prefer the git-sha tag
+# over :latest so a rebuild cannot silently change a running campaign's physics.
+# The architecture must match the compute environment (batch.image_arch below).
 ecr_image: "123456789012.dkr.ecr.us-east-1.amazonaws.com/vega4d:latest"
 
 batch:
   job_queue: vega4d-queue
   job_definition: vega4d-sim      # registered (new revision) by submit_campaign.py
-  vcpus: 1                        # per array child; paper-1 baseline used 1 vCPU
+  image_arch: arm64               # arm64 (Apple-Silicon / Graviton build) or amd64; MUST match
+                                  # the compute environment (VEGA4D_ARCH in aws_batch_setup.sh);
+                                  # submit_campaign.py checks this before submitting
+  vcpus: 1                        # per array child; G4FORCENUMBEROFTHREADS is set to this
   memory_mib: 2048
-  retries: 3                      # total attempts; ONLY Spot reclamations are retried
-                                  # (job definition evaluateOnExit), code bugs exit at once
-  timeout_seconds: 7200           # per-attempt cap; ~8x a 20k-muon window at 25 muons/s
+  retries: 3                      # attempts; only Spot/infra failures are retried (evaluateOnExit)
+  timeout_hours: 12               # per-attempt kill time; keep windows well under it
+  # timeout_seconds: 7200         # optional; when set it overrides timeout_hours
+  geant4_muons_per_sec: 25        # throughput model for the budget line; REPLACE with the
+                                  # value measured in docs/AWS_LAUNCH_RUNBOOK.md step 6
   # Job role: lets the *container* read scenes and write results on S3
-  # (attach the S3 statements from aws/iam_policy_min.json). Required for real runs.
+  # (scripts/aws_batch_setup.sh creates it and prints the ARN). Required for real runs.
   job_role_arn: "arn:aws:iam::123456789012:role/vega4d-batch-job-role"
   # execution_role_arn: ""        # only needed for Fargate compute environments
 
+# Defaults = the Geant4 GOLD tier (configs/campaign_gold_geant4.yaml). Batch is
+# the Geant4 tier only; the fast-engine bulk never goes through Batch.
+# 10 windows x 500,000 primaries per scene = 5e6 primaries (~1.4 h of detector
+# exposure) per structure state, in Spot-friendly ~5.5 h children (at 25 mu/s).
+# Override per run: --campaign / --windows / --muons / --manifest.
+#   calibration blocks : --manifest data_full/scenes_calib/calib_manifest.json
+#                        --campaign vega4d_calib_v1 --windows 40 --muons 500000
+#   rehearsal          : --manifest data_full/scenes_calib/calib_manifest.json
+#                        --campaign vega4d_rehearsal --windows 1 --muons 20000
 campaign:
-  name: vega4d_full_v1
-  windows: 4                      # K windows per scene (exposure slices per time step)
-  muons_per_window: 20000         # N primaries per window
+  name: vega4d_gold_v1
+  windows: 10                     # K windows per scene (exposure slices per time step)
+  muons_per_window: 500000        # N primaries per window
   base_seed: 20260907             # per-task seed = base_seed + task_index (deterministic)
