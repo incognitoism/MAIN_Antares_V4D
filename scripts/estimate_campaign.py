@@ -22,7 +22,8 @@ Besides cost the script prints what the campaign BUYS in detector exposure:
 equivalent livetime per window / per step (physics/flux.py: 1 muon/cm^2/min
 through the 2.4 m x 2.4 m source plane) and the number of six-plane
 crossings per window / per voxel column (measured acceptance 9.8 %, fast
-engine, traj_0001_t00). Those two lines are the ones a monitoring claim
+engine, traj_0001_t00; override with --acceptance <six-plane fraction from
+scripts/measure_run.py> once Geant4 has been measured). Those two lines are the ones a monitoring claim
 depends on — see docs/ANTARES_EXECUTION_PLAN.md section 2.
 """
 from __future__ import annotations
@@ -70,6 +71,10 @@ def main() -> None:
     ap.add_argument("--steps", type=int, default=12)
     ap.add_argument("--windows", type=int, default=4)
     ap.add_argument("--muons", type=int, default=20000, help="muons per window")
+    ap.add_argument("--acceptance", type=float, default=SIX_PLANE_ACCEPTANCE,
+                    help="six-plane acceptance: fraction of thrown primaries that cross all six "
+                         "planes (default 0.098, fast engine; pass the Geant4 value printed by "
+                         "scripts/measure_run.py for the gold-tier budget)")
     ap.add_argument("--laptop-cores", type=int, default=8)
     ap.add_argument("--spot-usd-vcpuh", type=float, default=0.015,
                     help="effective $/vCPU-hour (Graviton spot ~0.010-0.020)")
@@ -77,13 +82,15 @@ def main() -> None:
                     help="multiplier for scheduling/IO/retry overhead")
     args = ap.parse_args()
     mups = args.mups if args.mups is not None else DEFAULT_MUPS[args.engine]
+    if not 0.0 < args.acceptance <= 1.0:
+        ap.error("--acceptance must be in (0, 1]")
 
     n_jobs = args.trajectories * args.steps * args.windows
     total_muons = n_jobs * args.muons
     core_hours = total_muons / mups / 3600.0 * args.overhead
 
     exp_window_days = args.muons / THROWN_PER_DAY
-    useful_per_window = args.muons * SIX_PLANE_ACCEPTANCE
+    useful_per_window = args.muons * args.acceptance
 
     print(f"engine / throughput:      {args.engine}, {mups:,.0f} muons/s/core")
     print(f"jobs (scene x window):    {n_jobs:,}")
@@ -92,7 +99,9 @@ def main() -> None:
     print(f"wall time per window:     {args.muons / mups / 3600.0:.2f} h on one core")
     print(f"hits size (rough):        {total_muons*1.0*60/1e9:.1f} GB gz")
     print()
-    print("what the campaign buys in exposure (flux.py bookkeeping):")
+    src = "default, fast engine" if args.acceptance == SIX_PLANE_ACCEPTANCE else "--acceptance"
+    print(f"what the campaign buys in exposure (flux.py bookkeeping; "
+          f"six-plane acceptance {args.acceptance:.4f}, {src}):")
     print(f"  per window:             {fmt_exposure(exp_window_days)}  "
           f"({useful_per_window:,.0f} six-plane crossings, "
           f"~{useful_per_window / N_VOXEL_COLUMNS:,.0f} per voxel column)")
