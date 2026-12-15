@@ -10,7 +10,9 @@ from or written to data_full/) and checks the extended ground truth
   * healthy has all-zero labels of every type;
   * the per-kind picture of the three masks.
 
-Exits 1 if a check fails. Until step 5 honeycomb_static is expected to move.
+  * honeycomb_static (strictly static since step 5) has all-zero change labels.
+
+Exits 1 if a check fails.
 """
 import sys, collections
 import numpy as np
@@ -46,6 +48,8 @@ for i in range(N):
             fails.append(f"{tid}: corrosion with an empty chemical mask")
         elif first(chem) != info["onset_step"]:
             fails.append(f"{tid}: chemical onset step {first(chem)} != kinetics {info['onset_step']}")
+    if kind == "honeycomb_static" and (since.any() or chem.any() or geo.any() or chg.any()):
+        fails.append(f"{tid}: honeycomb_static with a nonzero change label")
     if kind == "healthy":
         cont = max(float(np.abs(g[k]).max()) for g in gtx
                    for k in ("rust_frac", "steel_loss_frac", "dvol_frac", "d_scat_density_per_cm", "d_zeff"))

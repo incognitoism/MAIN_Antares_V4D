@@ -44,11 +44,16 @@ OTHERS = [
     "traj_0002_t06", "traj_0002_t11", "traj_0008_t11",            # delamination
     "traj_0003_t11", "traj_0009_t11",                             # crack
     "traj_0015_t11", "traj_0033_t11", "traj_0039_t11",            # crack, rotated and at a face
-    "traj_0005_t11", "traj_0023_t11", "traj_0029_t11",            # honeycomb (0023/0029: two defects)
+    "traj_0005_t11", "traj_0023_t11", "traj_0029_t11",            # honeycomb
     "traj_0006_t00", "traj_0006_t11",                             # healthy
 ]
-SCENE_IDS = MOISTURE_PILOT + OTHERS
-assert len(SCENE_IDS) == len(set(SCENE_IDS)) == 40
+# Every honeycomb_static trajectory was regenerated on 2026-12-15 (prompt A step 5,
+# strictly static): one state of each of the 50 (they are identical in time),
+# alternating first and last, must close against the C++ solids as well.
+HONEYCOMB_REGENERATED = [f"traj_{t:04d}_t{(0 if n % 2 else 11):02d}"
+                         for n, t in enumerate(range(5, 301, 6))]
+SCENE_IDS = MOISTURE_PILOT + OTHERS + [s for s in HONEYCOMB_REGENERATED if s not in OTHERS]
+assert len(SCENE_IDS) == len(set(SCENE_IDS)) == 88
 
 
 @pytest.fixture(scope="module")
@@ -124,3 +129,6 @@ def test_selection_spans_all_six_kinds():
                       [t for t in manifest["trajectories"] if t["degradation_kind"] == "moisture"][:2]
                       for s in t["scenes"]]
     assert set(pilot_moisture) <= set(SCENE_IDS)
+    honey = {t["trajectory_id"] for t in manifest["trajectories"]
+             if t["degradation_kind"] == "honeycomb_static"}
+    assert {s[:9] for s in HONEYCOMB_REGENERATED} == honey
