@@ -179,7 +179,7 @@ Expect 30–60 min build + a long push on a home uplink.
 3. **Do step 6 on the same box before terminating it**, then EC2 → *Terminate*
    `vega4d-builder` (a stopped instance still bills its 120 GB volume).
 
-If the C++ does not compile against Geant4 11.2.2, paste the first error to
+If the C++ does not compile against Geant4 11.3.2, paste the first error to
 me or to Claude Code; `sim/` has never met a real Geant4 install and the fix
 is usually an include or a CMake find_package line. The one piece of new C++
 in this patch (`G4IntersectionSolid` clipping in `DetectorConstruction.cc`)

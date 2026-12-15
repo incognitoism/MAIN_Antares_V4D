@@ -1,7 +1,7 @@
 # Vega-4D Docker image
 
 One image contains everything needed for the Geant4 leg of the pipeline:
-Geant4 11.2.2 (multithreaded, GDML off, no GUI) with its physics datasets, the
+Geant4 11.3.2 (multithreaded, GDML off, no GUI) with its physics datasets, the
 `vega4d_sim` binary built from `sim/`, and the `vega4d` Python package with its
 CLIs (`vega4d-genscenes`, `vega4d-simulate`, `vega4d-featurize`) plus the test
 suite. The same image runs locally and on AWS Batch (see `aws/README.md`).
@@ -34,7 +34,7 @@ Build stages (`--target` works for each):
 
 | stage      | contents                                            |
 |------------|-----------------------------------------------------|
-| `g4build`  | Geant4 11.2.2 compiled + datasets in `/opt/geant4`  |
+| `g4build`  | Geant4 11.3.2 compiled + datasets in `/opt/geant4`  |
 | `appbuild` | + `vega4d_sim` compiled against it                  |
 | `runtime`  | slim final image (libs + data only, no headers)     |
 

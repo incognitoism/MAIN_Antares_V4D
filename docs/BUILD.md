@@ -18,17 +18,17 @@ image ~6–8 GB. Everything — flags, stages, run examples — in
 
 ### 2.1 Install Geant4 11.2.x
 
-Vega-4D pins **v11.2.2**. Match the Docker flags (no GUI, no GDML,
+Vega-4D pins **v11.3.2**. Match the Docker flags (no GUI, no GDML,
 multithreaded, datasets installed):
 
 ```bash
-wget https://gitlab.cern.ch/geant4/geant4/-/archive/v11.2.2/geant4-v11.2.2.tar.gz \
-  || wget -O geant4-v11.2.2.tar.gz https://github.com/Geant4/geant4/archive/refs/tags/v11.2.2.tar.gz
-mkdir g4src && tar xzf geant4-v11.2.2.tar.gz -C g4src --strip-components=1
+wget https://gitlab.cern.ch/geant4/geant4/-/archive/v11.3.2/geant4-v11.3.2.tar.gz \
+  || wget -O geant4-v11.3.2.tar.gz https://github.com/Geant4/geant4/archive/refs/tags/v11.3.2.tar.gz
+mkdir g4src && tar xzf geant4-v11.3.2.tar.gz -C g4src --strip-components=1
 
 cmake -S g4src -B g4build -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_INSTALL_PREFIX="$HOME/opt/geant4-11.2.2" \
+  -DCMAKE_INSTALL_PREFIX="$HOME/opt/geant4-11.3.2" \
   -DGEANT4_INSTALL_DATA=ON \
   -DGEANT4_USE_GDML=OFF \
   -DGEANT4_BUILD_MULTITHREADED=ON \
@@ -47,7 +47,7 @@ CVMFS or Spack) works too — any build with datasets present.
 ```bash
 cmake -S sim -B sim/build -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_PREFIX_PATH="$HOME/opt/geant4-11.2.2"
+  -DCMAKE_PREFIX_PATH="$HOME/opt/geant4-11.3.2"
 cmake --build sim/build -j"$(nproc)"
 # binary: sim/build/**/vega4d_sim
 ```
@@ -61,7 +61,7 @@ The binary needs the `G4*DATA` dataset variables. Never set them by hand —
 source the generated script (it also extends `PATH`/`LD_LIBRARY_PATH`):
 
 ```bash
-source "$HOME/opt/geant4-11.2.2/bin/geant4.sh"
+source "$HOME/opt/geant4-11.3.2/bin/geant4.sh"
 vega4d_sim --scene data/scenes/traj_0001_t05.json \
   --out data/hits/hits_traj_0001_t05_w000.csv.gz --nmuons 5000 --seed 7
 ```

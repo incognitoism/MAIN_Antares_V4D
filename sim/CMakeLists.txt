@@ -1,6 +1,6 @@
 # sim/CMakeLists.txt — Vega-4D Geant4 application (vega4d_sim)
 #
-# Requires Geant4 11.x (batch only — no vis/ui driver components needed) and
+# Requires Geant4 11.3.2 (batch only — no vis/ui driver components needed) and
 # zlib. Build inside the project Docker image (see docs/BUILD.md):
 #
 #   cmake -S sim -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
@@ -21,7 +21,13 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE RelWithDebInfo)
 endif()
 
-find_package(Geant4 REQUIRED)  # Geant4 11.x
+# Pinned to Geant4 11.3.2 (docker/Dockerfile GEANT4_VERSION, docs/BUILD.md): the
+# calibration numbers are only valid for the release they were produced with.
+find_package(Geant4 11.3.2 REQUIRED)
+if(NOT Geant4_VERSION VERSION_EQUAL "11.3.2")
+  message(WARNING "vega4d_sim is pinned to Geant4 11.3.2; found ${Geant4_VERSION}. "
+                  "Physics results will not be comparable with the campaign's.")
+endif()
 include(${Geant4_USE_FILE})
 find_package(ZLIB REQUIRED)
 

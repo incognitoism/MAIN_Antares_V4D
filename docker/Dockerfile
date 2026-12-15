@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # =============================================================================
-# Vega-4D runtime image: Geant4 11.2.2 + vega4d_sim + the vega4d Python package
+# Vega-4D runtime image: Geant4 11.3.2 + vega4d_sim + the vega4d Python package
 #
 # Build (the build context MUST be the repository root):
 #
@@ -17,7 +17,7 @@
 #   sim/            (CMake project producing the `vega4d_sim` binary)
 # =============================================================================
 
-ARG GEANT4_VERSION=11.2.2
+ARG GEANT4_VERSION=11.3.2
 
 # -----------------------------------------------------------------------------
 # Stage 1: g4build — compile Geant4 + install physics datasets to /opt/geant4
@@ -43,7 +43,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /tmp/geant4
 # Primary source: CERN GitLab tag archive. Fallback: GitHub mirror. The two
 # tarballs unpack to differently named top-level directories
-# (geant4-v11.2.2 vs geant4-11.2.2), so extract with --strip-components=1.
+# (geant4-v11.3.2 vs geant4-11.3.2), so extract with --strip-components=1.
 RUN set -eux; \
     ( wget --tries=3 --timeout=60 -q -O geant4-src.tar.gz \
         "https://gitlab.cern.ch/geant4/geant4/-/archive/v${GEANT4_VERSION}/geant4-v${GEANT4_VERSION}.tar.gz" \
