@@ -25,6 +25,7 @@ dev = ["pytest>=7.0", "pytest-cov"]
 vega4d-genscenes = "vega4d.scenes.cli:main"
 vega4d-simulate = "vega4d.fastsim.cli:main"
 vega4d-featurize = "vega4d.features.cli:main"
+vega4d-relabel = "vega4d.scenes.relabel:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

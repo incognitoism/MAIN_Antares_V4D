@@ -64,6 +64,30 @@ Rules:
 - `change_from_prev`: uint8 [20,20,20] — 1 where `labels` differs from the previous step of the same trajectory (zeros at step 0).
 - `frac_degraded`: float32 [20,20,20] — fraction of subsamples not in {concrete, steel}.
 
+### 4a. Extended ground truth (2026-12-15; `vega4d.scenes.labels`)
+
+`{scene_id}_gtx.npz`, written by `vega4d-genscenes` beside the gt file and by `vega4d-relabel --scenes DIR --out DIR2` for a campaign that already exists. The `_gt.npz` file above is unchanged and stays the 5 % geometric label. All arrays [20,20,20]; "t0" is state 0 of the same trajectory.
+
+- `change_since_t0`: uint8 — `labels(t) ≠ labels(t0)`, computed from the stored labels of the two states, never by OR-ing `change_from_prev` (a voxel that reverts is not changed).
+- Continuous (float32). Bar volumes are integrated exactly (disc ∩ voxel column, closed form) because the 4³ lattice has no point inside a rust annulus; the remaining volume is shared among world and defect materials in their 4³-lattice proportions.
+  - `rust_frac`: RUST volume fraction of the voxel.
+  - `steel_loss_frac`: 1 − V_steel(t)/V_steel(t0); 0 where the voxel holds no steel.
+  - `scat_density_per_cm`, `d_scat_density_per_cm`: Σ_m f_m/X0_m (inverse radiation length of the mixture, 1/cm; f_m volume fractions, X0 from `vega4d.physics.materials`) and its difference from t0.
+  - `zeff`, `d_zeff`: Σ w_m (Z/A)_m Z_m / Σ w_m (Z/A)_m with mass weights w_m = f_m ρ_m (the mixture rule of `physics.materials`), and its difference from t0.
+  - `dvol_frac`: ½ Σ_m |f_m(t) − f_m(t0)|, the volume fraction whose material differs from t0.
+- Derived masks (uint8), thresholds in `configs/labels.yaml` (`labels:` block of a campaign YAML overrides):
+  - `change_geometric`: `dvol_frac ≥ geometric_min_dvol_frac` (default 0.01).
+  - `change_chemical`: `rust_frac(t) − rust_frac(t0) > chemical_min_rust_frac` (default 0: corrosion is active in the voxel).
+
+Onset times come from the kinetics, not from a voxel threshold. Each trajectory entry of `campaign_manifest.json` (new campaigns) and of `labels_manifest.json` (relabelled campaigns) carries:
+
+- `kinetics`: the sampled parameters (`icorr_uA_cm2`, `rv`, `D_m2_s`, `Cs_pct`, `t_init_days`, `L_max_mm`, `k_per_day`, `face`, …, `world_material`), kind-dependent.
+- `onset_days`: `{corrosion_initiation, delamination, crack, moisture}` as applicable; `null` = never. Corrosion initiation is the Tuutti initiation time (chloride at cover depth reaches C_crit); delamination is the first time the rust annulus passes the thickness threshold; crack is its sampled start time; moisture is the time the wet layer reaches `min_depth_mm`.
+- `onset_steps`: for each of those, the first state strictly later than the onset (`null` beyond the last state).
+- `t_onset_days`, `onset_step`: the primary onset of the kind (corrosion → corrosion_initiation, delamination → delamination, crack → crack, moisture → moisture; `null` for `honeycomb_static` and `healthy`).
+
+`vega4d-relabel` takes geometry from the scene JSON on disk, re-generates the trajectory from its manifest seed to recover the kinetics, and refuses a trajectory whose re-generated scenes differ from the files by more than 1e-9 relative (exit 2).
+
 ## 5. Muon generation contract
 
 `generator.type`:

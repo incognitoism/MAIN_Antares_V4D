@@ -1,0 +1,12 @@
+# Thresholds of the derived change masks (CONTRACTS §4a).
+# Mirrors vega4d.scenes.labels.DEFAULT_LABEL_CONFIG (a unit test keeps them in sync).
+schema_version: "0.1.0"
+labels:
+  # geometric change: at least this volume fraction of the voxel holds a
+  # different material than at t0 (½ Σ_m |f_m(t) - f_m(t0)|)
+  geometric_min_dvol_frac: 0.01
+  # chemical change: rust volume fraction above its t0 value by more than
+  # this (0 = corrosion active in the voxel at all)
+  chemical_min_rust_frac: 0.0
+  # sub-lattice for the non-bar materials (bars are integrated exactly)
+  subsample: 4

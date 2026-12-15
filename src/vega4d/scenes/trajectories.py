@@ -231,7 +231,8 @@ def _sample_chloride(rng: np.random.Generator, p: Mapping[str, Any],
 # --- Kind builders (each returns list[Scene]) --------------------------------
 
 
-def _gen_healthy(rng, trajectory_id, seed, T, t_span_days, p) -> list[Scene]:
+def _gen_healthy(rng, trajectory_id, seed, T, t_span_days, p, info) -> list[Scene]:
+    info.update(kinetics={}, onset_days={})
     cage = default_rebar_cage(p["r0_mm"])
     return [
         Scene(meta=_meta(trajectory_id, "healthy", seed, i, t), world=World(), rebar=cage)
@@ -239,7 +240,7 @@ def _gen_healthy(rng, trajectory_id, seed, T, t_span_days, p) -> list[Scene]:
     ]
 
 
-def _gen_corrosion(rng, trajectory_id, seed, T, t_span_days, p) -> list[Scene]:
+def _gen_corrosion(rng, trajectory_id, seed, T, t_span_days, p, info) -> list[Scene]:
     pc, pch = p["corrosion"], p["chloride"]
     r0, cover = float(p["r0_mm"]), float(p["cover_mm"])
     face = FACES[int(rng.integers(0, len(FACES)))]
@@ -254,6 +255,13 @@ def _gen_corrosion(rng, trajectory_id, seed, T, t_span_days, p) -> list[Scene]:
     rv = _uniform(rng, pc["rv_range"])
     D, cs, ccrit, t_init = _sample_chloride(
         rng, pch, cover, t_span_days, pc["max_init_frac"], pc["max_resample"]
+    )
+    info.update(
+        kinetics={"face": face, "n_bars": n_bars, "bar_ids": sorted(chosen),
+                  "band_z_mm": [band[0], band[1]], "icorr_uA_cm2": icorr, "rv": rv,
+                  "D_m2_s": D, "Cs_pct": cs, "Ccrit_pct": ccrit, "cover_mm": cover,
+                  "t_init_days": t_init},
+        onset_days={"corrosion_initiation": t_init},
     )
     cage = default_rebar_cage(r0)
     scenes = []
@@ -271,7 +279,7 @@ def _gen_corrosion(rng, trajectory_id, seed, T, t_span_days, p) -> list[Scene]:
     return scenes
 
 
-def _gen_delamination(rng, trajectory_id, seed, T, t_span_days, p) -> list[Scene]:
+def _gen_delamination(rng, trajectory_id, seed, T, t_span_days, p, info) -> list[Scene]:
     pd, pch = p["delamination"], p["chloride"]
     r0, cover = float(p["r0_mm"]), float(p["cover_mm"])
     face = FACES[int(rng.integers(0, len(FACES)))]
@@ -290,6 +298,13 @@ def _gen_delamination(rng, trajectory_id, seed, T, t_span_days, p) -> list[Scene
     c_lat1 = _uniform(rng, pd["center_lateral_mm_range"])
     c_lat2 = _uniform(rng, pd["center_lateral_mm_range"])
     axis, sign = _face_axis_sign(face)
+    info.update(
+        kinetics={"face": face, "icorr_uA_cm2": icorr, "rv": rv, "D_m2_s": D,
+                  "Cs_pct": cs, "Ccrit_pct": ccrit, "cover_mm": cover,
+                  "t_init_days": t_init, "k_per_day": k, "L_max_mm": L_max,
+                  "depth_mm": depth, "center_lateral_mm": [c_lat1, c_lat2]},
+        onset_days={"corrosion_initiation": t_init, "delamination": onset},
+    )
 
     cage = default_rebar_cage(r0)
     band = (-BLOCK_HALF_MM, BLOCK_HALF_MM)
@@ -320,7 +335,7 @@ def _gen_delamination(rng, trajectory_id, seed, T, t_span_days, p) -> list[Scene
     return scenes
 
 
-def _gen_crack(rng, trajectory_id, seed, T, t_span_days, p) -> list[Scene]:
+def _gen_crack(rng, trajectory_id, seed, T, t_span_days, p, info) -> list[Scene]:
     pc = p["crack"]
     t_start = _uniform(rng, [pc["t_start_frac_range"][0] * t_span_days,
                              pc["t_start_frac_range"][1] * t_span_days])
@@ -332,6 +347,12 @@ def _gen_crack(rng, trajectory_id, seed, T, t_span_days, p) -> list[Scene]:
     tilt = float(pc["tilt_deg_max"])
     rot = (float(rng.uniform(-tilt, tilt)), float(rng.uniform(-tilt, tilt)),
            float(rng.uniform(0.0, 180.0)))
+    info.update(
+        kinetics={"t_start_days": t_start, "k_per_day": k, "L_max_mm": L_max,
+                  "aperture_half_mm": aperture, "depth_half_mm": depth_half,
+                  "center_mm": list(center), "rot_deg": list(rot)},
+        onset_days={"crack": t_start},
+    )
     cage = default_rebar_cage(p["r0_mm"])
     scenes = []
     notes = f"t_start={t_start:.1f}d Lmax={L_max:.0f}mm rot={tuple(round(r,1) for r in rot)}"
@@ -356,10 +377,16 @@ def _moisture_box(face: str, depth_mm: float) -> Defect | None:
     return Defect(0, "moisture", "box", "CONCRETE_WET", tuple(center), tuple(half))
 
 
-def _gen_moisture(rng, trajectory_id, seed, T, t_span_days, p) -> list[Scene]:
+def _gen_moisture(rng, trajectory_id, seed, T, t_span_days, p, info) -> list[Scene]:
     pm = p["moisture"]
     face = FACES[int(rng.integers(0, len(FACES)))]
     D = _loguniform(rng, pm["D_range_m2_s"])
+    info.update(
+        kinetics={"face": face, "D_m2_s": D},
+        # first time the wet layer is thick enough to be written into a scene
+        onset_days={"moisture": dk.moisture_time_to_depth_days(
+            pm["min_depth_mm"], D, pm["threshold"])},
+    )
     cage = default_rebar_cage(p["r0_mm"])
     scenes = []
     notes = f"face={face} D={D:.3g}m2/s"
@@ -377,7 +404,7 @@ def _gen_moisture(rng, trajectory_id, seed, T, t_span_days, p) -> list[Scene]:
     return scenes
 
 
-def _gen_honeycomb_static(rng, trajectory_id, seed, T, t_span_days, p) -> list[Scene]:
+def _gen_honeycomb_static(rng, trajectory_id, seed, T, t_span_days, p, info) -> list[Scene]:
     ph = p["honeycomb"]
     shape = "ellipsoid" if rng.uniform() < 0.5 else "box"
     center = tuple(_uniform(rng, ph["center_mm_range"]) for _ in range(3))
@@ -386,6 +413,11 @@ def _gen_honeycomb_static(rng, trajectory_id, seed, T, t_span_days, p) -> list[S
     secondary = rng.uniform() < ph["secondary_moisture_prob"]
     face = FACES[int(rng.integers(0, len(FACES)))]
     D = _loguniform(rng, ph["secondary_D_range_m2_s"])
+    info.update(
+        kinetics={"shape": shape, "center_mm": list(center), "half_mm": list(half),
+                  "secondary_moisture": bool(secondary)},
+        onset_days={},
+    )
     cage = default_rebar_cage(p["r0_mm"])
     scenes = []
     notes = f"shape={shape} secondary_moisture={secondary}"
@@ -424,8 +456,12 @@ def generate_trajectory(
     T: int = 12,
     t_span_days: float = 3650.0,
     params: Mapping[str, Any] | None = None,
+    kinetics_out: dict[str, Any] | None = None,
 ) -> list[Scene]:
     """Generate one deterministic degradation trajectory.
+
+    ``kinetics_out``, when given, is filled with the sampled kinetics and the
+    onset times (see :func:`_finish_info`); it never changes the scenes.
 
     Parameters
     ----------
@@ -441,9 +477,64 @@ def generate_trajectory(
     merged = _deep_merge(DEFAULT_PARAMS, params)
     trajectory_id = str(merged.pop("trajectory_id", f"traj_{seed % 10000:04d}"))
     rng = np.random.default_rng(seed)
-    scenes = _BUILDERS[kind](rng, trajectory_id, int(seed), int(T), float(t_span_days), merged)
+    info: dict[str, Any] = {}
+    scenes = _BUILDERS[kind](rng, trajectory_id, int(seed), int(T), float(t_span_days),
+                             merged, info)
     assert len(scenes) == T
+    if kinetics_out is not None:
+        kinetics_out.clear()
+        kinetics_out.update(_finish_info(kind, info, scenes))
     return scenes
+
+
+#: The onset that defines "the structure started changing" for each kind.
+PRIMARY_ONSET = {
+    "corrosion": "corrosion_initiation",
+    "delamination": "delamination",
+    "crack": "crack",
+    "moisture": "moisture",
+    "honeycomb_static": None,
+    "healthy": None,
+}
+
+
+def _finite_or_none(v: float | None) -> float | None:
+    return None if v is None or not np.isfinite(v) else float(v)
+
+
+def _finish_info(kind: str, info: Mapping[str, Any], scenes: Sequence[Scene]) -> dict[str, Any]:
+    """JSON-safe kinetics record of one trajectory (CONTRACTS §4a).
+
+    ``onset_days`` holds every process onset the kinetics define for the kind
+    (``None`` = never within the model); ``t_onset_days`` is the primary one
+    (``PRIMARY_ONSET``); ``onset_step`` is the first state strictly later than
+    it (``None`` when it lies beyond the last state); ``onset_steps`` is the
+    same for every process."""
+    onsets = {k: _finite_or_none(v) for k, v in info.get("onset_days", {}).items()}
+    key = PRIMARY_ONSET[kind]
+    t_on = onsets.get(key) if key else None
+
+    def first_step_after(t: float | None) -> int | None:
+        if t is None:
+            return None
+        return next((s.meta.step_index for s in scenes if s.meta.t_days > t), None)
+
+    step = first_step_after(t_on)
+    steps = {k: first_step_after(v) for k, v in onsets.items()}
+    kin = {k: (_finite_or_none(v) if isinstance(v, float) else v)
+           for k, v in info.get("kinetics", {}).items()}
+    kin["world_material"] = scenes[0].world.material
+    return {"kinetics": kin, "onset_days": onsets, "onset_steps": steps,
+            "t_onset_days": t_on, "onset_step": step}
+
+
+def trajectory_kinetics(kind: str, seed: int, T: int = 12, t_span_days: float = 3650.0,
+                        params: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """Kinetics record of a trajectory without keeping its scenes."""
+    out: dict[str, Any] = {}
+    generate_trajectory(kind, seed, T=T, t_span_days=t_span_days, params=params,
+                        kinetics_out=out)
+    return out
 
 
 def trajectory_ground_truth(scenes: Sequence[Scene], subsample: int = 4):
@@ -464,17 +555,23 @@ def write_trajectory(
     scenes: Sequence[Scene],
     out_dir: str | Path,
     subsample: int = 4,
+    label_config: Mapping[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Write scene JSONs and ``{scene_id}_gt.npz`` files (contract §3, §4).
+    """Write scene JSONs, ``{scene_id}_gt.npz`` (contract §3, §4) and the
+    extended ``{scene_id}_gtx.npz`` (§4a).
 
     Returns manifest entries: one dict per step with scene/GT file names.
     """
+    from vega4d.scenes import labels as labels_mod
     from vega4d.scenes.io import save_scene
 
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     entries = []
-    for scene, labels, change, frac in trajectory_ground_truth(scenes, subsample):
+    gt = list(trajectory_ground_truth(scenes, subsample))
+    cfg = dict(labels_mod.DEFAULT_LABEL_CONFIG, **(label_config or {}), subsample=subsample)
+    gtx = labels_mod.extended_ground_truth(scenes, [g[1] for g in gt], cfg)
+    for (scene, labels, change, frac), ext in zip(gt, gtx):
         sid = scene.meta.scene_id
         scene_path = out / f"{sid}.json"
         gt_path = out / f"{sid}_gt.npz"
@@ -485,11 +582,14 @@ def write_trajectory(
             change_from_prev=change.astype(np.uint8),
             frac_degraded=frac.astype(np.float32),
         )
+        gtx_path = out / f"{sid}_gtx.npz"
+        labels_mod.write_gtx(gtx_path, ext)
         entries.append(
             {
                 "scene_id": sid,
                 "scene_file": scene_path.name,
                 "gt_file": gt_path.name,
+                "gtx_file": gtx_path.name,
                 "t_days": scene.meta.t_days,
                 "step_index": scene.meta.step_index,
             }

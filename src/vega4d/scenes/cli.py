@@ -91,13 +91,17 @@ def main(argv: list[str] | None = None) -> int:
         trajectory_id = f"traj_{i + 1:04d}"
         traj_params = dict(params)
         traj_params["trajectory_id"] = trajectory_id
-        scenes = generate_trajectory(kind, seeds[i], T=T, t_span_days=t_span, params=traj_params)
-        entries = write_trajectory(scenes, out_dir, subsample=args.subsample)
+        info: dict[str, Any] = {}
+        scenes = generate_trajectory(kind, seeds[i], T=T, t_span_days=t_span,
+                                     params=traj_params, kinetics_out=info)
+        entries = write_trajectory(scenes, out_dir, subsample=args.subsample,
+                                   label_config=cfg.get("labels"))
         manifest_trajs.append(
             {
                 "trajectory_id": trajectory_id,
                 "degradation_kind": kind,
                 "seed": seeds[i],
+                **info,
                 "scenes": entries,
             }
         )

@@ -209,3 +209,12 @@ def moisture_front_depth(t_days: float, D_m2_s: float, threshold: float = 0.5) -
         raise ValueError("threshold must be in (0, 1)")
     t_s = t_days * SECONDS_PER_DAY
     return 2.0 * math.sqrt(D_m2_s * t_s) * float(erfcinv(threshold)) * 1e3
+
+
+def moisture_time_to_depth_days(depth_mm: float, D_m2_s: float, threshold: float = 0.5) -> float:
+    """Inverse of :func:`moisture_front_depth`: days for the front to reach
+    ``depth_mm``."""
+    if depth_mm <= 0.0:
+        return 0.0
+    k = 2.0 * math.sqrt(D_m2_s) * float(erfcinv(threshold))  # m / sqrt(s)
+    return (depth_mm * 1e-3 / k) ** 2 / SECONDS_PER_DAY

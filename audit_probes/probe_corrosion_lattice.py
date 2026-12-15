@@ -20,3 +20,18 @@ for icorr, yrs, rv in ((10, 10, 4.0), (10, 10, 2.0), (1, 10, 3.0)):
 for sub in (4, 8, 16):
     lab, fr = geometry.voxelize(scene(13.84, 17.08), subsample=sub); l0, _ = geometry.voxelize(scene(15.0, 15.0), subsample=sub)
     print(f"  same worst case at --subsample {sub}: label-changed voxels = {(lab != l0).sum()}, max frac_degraded = {fr.max():.3f}")
+
+# After prompt A step 2: the same worst cases through the exact bar integrals of the extended
+# ground truth (vega4d.scenes.labels). The 5 % lattice label still cannot move; the continuous
+# rust fraction and the chemical mask do.
+from vega4d.scenes.labels import extended_ground_truth
+ok = True
+for icorr, yrs, rv in ((10, 10, 4.0), (0.1, 1, 2.0)):
+    rs = dk.steel_radius_at(yrs * 365.25, 15.0, 0.0, icorr); rr = dk.rust_radius_from_volume_balance(15.0, rs, rv)
+    g = extended_ground_truth([scene(15.0, 15.0), scene(rs, rr)], [lab0, geometry.voxelize(scene(rs, rr))[0]])[1]
+    exact = 49 * np.pi * (rr**2 - rs**2) * 1000.0 / (8000 * 50.0**3)
+    print(f"icorr={icorr} uA/cm2, {yrs} yr, rv={rv}: chemical-mask voxels = {int(g['change_chemical'].sum())} (bar voxels 49*4*20 = 3920), "
+          f"max rust_frac = {g['rust_frac'].max():.5f}, mean rust_frac x 8000 voxels vs analytic annulus volume: "
+          f"{g['rust_frac'].mean():.3e} vs {exact:.3e}; since_t0 voxels = {int(g['change_since_t0'].sum())}")
+    ok &= g['change_chemical'].sum() == 3920 and abs(g['rust_frac'].mean() / exact - 1) < 1e-6
+print("corrosion continuous-label checks pass" if ok else "FAILED"); raise SystemExit(0 if ok else 1)
