@@ -300,12 +300,17 @@ class TestEngine:
 
 
 class TestSimulateCli:
-    def test_geant4_engine_rejected(self, capsys, tmp_path):
-        rc = simulate_main(
-            ["--engine", "geant4", "--scenes", str(tmp_path), "--out", str(tmp_path)]
-        )
-        assert rc == 2
-        assert "sim/" in capsys.readouterr().err
+    def test_geant4_engine_enters_campaign_mode(self, capsys, tmp_path):
+        # --engine geant4 is served by the campaign runner (vega4d.campaign) since
+        # 2026-12-15; a dry run over an empty directory plans nothing and runs nothing
+        rc = simulate_main(["--engine", "geant4", "--scenes", str(tmp_path),
+                            "--out", str(tmp_path / "run"), "--dry-run"])
+        assert rc == 0
+        assert "total: 0 windows" in capsys.readouterr().out
+
+    def test_scenes_and_out_still_required(self):
+        with pytest.raises(SystemExit):
+            simulate_main(["--muons", "10"])
 
     def test_empty_scene_dir_errors(self, tmp_path):
         (tmp_path / "campaign_manifest.json").write_text('{"trajectories": []}')

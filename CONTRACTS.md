@@ -175,6 +175,40 @@ Per trajectory, attrs:
 - `vega4d-featurize --scenes data/scenes --hits data/hits --out data/datasets [--labels DIR] [--secondary-ekin-min-mev 1.0] [--photon-conversion-prob 0]`
 - Geant4 binary: `vega4d_sim --scene scene.json --out hits.csv.gz --nmuons N --seed S [--generator gaisser_plane]`
 
+## 10a. Campaign runner (`vega4d.campaign`, entered through `vega4d-simulate`)
+`vega4d-simulate --engine geant4|fastsim --campaign YAML --jobs N --features-only --keep-hits F --resume`
+(or `--scenes DIR [--manifest M] --out ROOT --windows W --muons N` for a single block). `--dry-run`
+prints the plan and the disk estimate; `--probe [S]` runs the first N windows for S seconds (default
+600), prints muons/s and the ETA per block and saves nothing; `--assemble-only` rebuilds the h5 files.
+- **Campaign YAML**: `campaign.seed`, `engine`, `geant4 {binary, physics, cut_mm, em_option}`,
+  `features {secondary_ekin_min_mev, photon_conversion_prob}`, `output {root, keep_hits}`,
+  `paths {scenes, labels}`, `blocks:` in priority order. A block has `name`, `windows`,
+  `muons_per_window`, and either `scenes: [ids]` (+ `scenes_dir`) or `trajectories: [ids]` with
+  `states: all | [ints | onset]` or `states_from: <block>`; optional `order: state_major`
+  (default; state by state across the trajectories) with `last: [ids]`, `keep_hits`, `geant4`
+  overrides, `relative_speed` (ETA only).
+- **Window identity** = (physics tag, scene_id, window); tag = `g4_cut{c}_em{o}` or `fastsim`. Blocks
+  that ask for the same window share one simulation.
+- **Seeds**: Geant4 window seed = `SeedSequence([campaign_seed, crc32(scene_id), window])`, first
+  word, 31 bits. The scene id carries trajectory and state. The fast engine keeps its own stream
+  `default_rng([campaign_seed, crc32(scene_id), window])` (windows over 250,000 primaries: one
+  stream per 250,000-primary batch, `[..., window, batch]`).
+- **Outputs** under `output.root`: `features/{tag}/feat_{scene}_w{k:03d}.npz` (`s1 [9,20,20,20]`,
+  `s2 [40,20,20,20]`, `record` = sidecar + QC as JSON) and `.done` marker (written last; holds
+  n_primaries, seed, sha256 of the feature file); `hits_qc/{tag}/hits_{scene}_w{k}.csv.gz` + sidecar
+  with `qc_fraction` (all rows of a hash-selected fraction of events; `keep_hits: 1.0` keeps the
+  engine's file byte for byte); `logs/{tag}/`; `progress.jsonl`; `plan.json`;
+  `datasets/{block}/traj_*.h5` (layout 2, §9), written when a block completes.
+- **Labels are never in a feature file.** They are read from `*_gt.npz` / `*_gtx.npz` at assembly.
+- **Identity guarantee**: the tensors equal `vega4d-featurize` on the same hits bit for bit
+  (tested on the fast engine and on the Geant4 binary).
+- **Stop/resume**: SIGINT/SIGTERM ends running windows, removes their temporary files, exit 130;
+  `--resume` skips windows whose marker matches (n_primaries, seed). A failed window stops the
+  run (exit 1). The run is refused (exit 3) if free disk < 2 x the estimate.
+- **h5 additions (layout 2)**: `agg/features_s1 [T,L,9,...]`, `agg/features_s2 [T,L,40,...]`,
+  `agg/n_windows [L]` = 1, 2, 4, ..., W, `agg/livetime_days [T,L]`: the first k windows of a state
+  pooled (count-weighted means, summed counts), for W up to 64.
+
 ## 11. Quality bar
 
 No stubs, no TODO-as-implementation. Docstrings with physics citations where applicable. Python ≥ 3.10; deps: numpy, scipy, h5py, pyyaml, pandas (+pytest). C++17; Geant4 11.x API confined to `sim/`; scene parsing must live in a Geant4-free translation unit testable with plain g++. Determinism: same seed ⇒ same outputs (within float tolerance).

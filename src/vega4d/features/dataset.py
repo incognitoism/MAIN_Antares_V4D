@@ -9,6 +9,9 @@
     d_scat_density_per_cm, zeff, d_zeff                  [T, 20, 20, 20]
         (extended ground truth, contract section 4a; present when the
         ``*_gtx.npz`` files are found, attr ``has_gtx``)
+    agg/{features_s1 [T,L,9,...], features_s2 [T,L,40,...], n_windows [L],
+         livetime_days [T,L]}   within-state aggregates: the first k windows of
+        a state pooled, k = 1, 2, 4, ..., W (see within_state_aggregates)
     window/{n_primaries, n_six_plane, n_accepted, n_secondary_detected,
             n_absorbed, seed, livetime_days, wall_seconds,
             nuisance_json}                                       [T, W]
@@ -344,6 +347,42 @@ def _run_settings(records: list[tuple[str, dict]]) -> dict:
     return out
 
 
+def aggregate_levels(n_windows: int) -> list[int]:
+    """Window counts of the within-state aggregates: 1, 2, 4, ... and W itself."""
+    ks = []
+    k = 1
+    while k < n_windows:
+        ks.append(k)
+        k *= 2
+    ks.append(n_windows)
+    return ks
+
+
+def within_state_aggregates(s1: np.ndarray, s2: np.ndarray):
+    """Pool the first k windows of every state, k in ``aggregate_levels(W)``.
+
+    The per-window tensors are per-voxel means over the window's accepted
+    events (Stream 1 channel 8 is the event count), so the pooled mean is the
+    count-weighted mean of the window means and the pooled count is the sum:
+    the tensor a single window of k times the exposure would have given.
+    Returns ``(agg_s1 [T,L,9,...], agg_s2 [T,L,40,...], levels)``."""
+    t_steps, w = s1.shape[:2]
+    levels = aggregate_levels(w)
+    cnt = s1[:, :, 8].astype(np.float64)                       # [T, W, 20,20,20]
+    ccum = np.cumsum(cnt, axis=1)
+    w1 = np.cumsum(s1[:, :, :8].astype(np.float64) * cnt[:, :, None], axis=1)
+    w2 = np.cumsum(s2.astype(np.float64) * cnt[:, :, None], axis=1)
+    a1 = np.zeros((t_steps, len(levels)) + s1.shape[2:], dtype=np.float32)
+    a2 = np.zeros((t_steps, len(levels)) + s2.shape[2:], dtype=np.float32)
+    for li, k in enumerate(levels):
+        c = ccum[:, k - 1]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            a1[:, li, :8] = np.where(c[:, None] > 0, w1[:, k - 1] / c[:, None], 0.0)
+            a2[:, li] = np.where(c[:, None] > 0, w2[:, k - 1] / c[:, None], 0.0)
+        a1[:, li, 8] = c
+    return a1, a2, levels
+
+
 def write_trajectory_h5(
     out_path: Path,
     trajectory_id: str,
@@ -405,6 +444,17 @@ def write_trajectory_h5(
             h5.create_dataset(k, data=arr, compression="gzip", compression_opts=4)
         for k, arr in (extra_datasets or {}).items():
             h5.create_dataset(k, data=arr, compression="gzip", compression_opts=4)
+
+        # within-state aggregates over the first k windows (exposure ladder)
+        a1, a2, levels = within_state_aggregates(s1, s2)
+        ga = h5.create_group("agg")
+        ga.create_dataset("features_s1", data=a1, compression="gzip", compression_opts=4,
+                          chunks=(1, 1, S1_CHANNELS, VOXEL_N, VOXEL_N, VOXEL_N))
+        ga.create_dataset("features_s2", data=a2, compression="gzip", compression_opts=4,
+                          chunks=(1, 1, S2_CHANNELS, VOXEL_N, VOXEL_N, VOXEL_N))
+        ga.create_dataset("n_windows", data=np.array(levels, dtype=np.int32))
+        ga.create_dataset("livetime_days",
+                          data=np.cumsum(livetime, axis=1)[:, [k - 1 for k in levels]])
 
         gw = h5.create_group("window")
         for key in ("n_primaries", "n_six_plane", "n_accepted", "n_secondary_detected",
@@ -533,7 +583,7 @@ def read_trajectory_h5(path) -> dict:
     shapes. The round-trip reader for the audit probe and the WP4 loader."""
     json_attrs = ("kinetics", "onset_days", "onset_steps", "seeds", "config", "qc",
                   "scene_ids", "physics_constructors")
-    out: dict = {"attrs": {}, "window": {}, "state": {}, "shapes": {}}
+    out: dict = {"attrs": {}, "window": {}, "state": {}, "agg": {}, "shapes": {}}
     with h5py.File(path, "r") as h5:
         for k, v in h5.attrs.items():
             if k in json_attrs and isinstance(v, str):
@@ -544,15 +594,19 @@ def read_trajectory_h5(path) -> dict:
             elif isinstance(v, np.generic):
                 v = v.item()
             out["attrs"][k] = v
-        for grp in ("window", "state"):
+        for grp in ("window", "state", "agg"):
             if grp in h5:
                 for k, ds in h5[grp].items():
+                    if ds.ndim > 2:                 # tensors are not metadata
+                        out["shapes"][f"{grp}/{k}"] = tuple(ds.shape)
+                        continue
                     arr = ds[()]
                     if arr.dtype.kind == "O":
                         arr = np.vectorize(lambda b: b.decode() if isinstance(b, bytes) else b,
                                            otypes=[object])(arr)
                     out[grp][k] = arr
-        out["shapes"] = {k: tuple(ds.shape) for k, ds in h5.items() if isinstance(ds, h5py.Dataset)}
+        out["shapes"].update({k: tuple(ds.shape) for k, ds in h5.items()
+                              if isinstance(ds, h5py.Dataset)})
     if "nuisance_json" in out["window"]:
         out["window"]["nuisance"] = np.vectorize(json.loads, otypes=[object])(
             out["window"]["nuisance_json"])

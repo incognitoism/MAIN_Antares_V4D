@@ -1,0 +1,31 @@
+# Fast engine on the gold slice, ONE window per state, for the closure figure
+# only (decided 2026-12-15: the fast engine produces no paper number).
+#   vega4d-simulate --campaign configs/campaign_gold_fastsim_closure.yaml \
+#       --jobs 6 --features-only --keep-hits 0.01 --resume
+schema_version: "0.1.0"
+campaign:
+  name: vega4d_gold_fastsim_closure_v1
+  seed: 42600907
+engine: fastsim
+features:
+  secondary_ekin_min_mev: 1.0
+  photon_conversion_prob: 0.0
+generator:
+  type: gaisser_plane
+  e_min_gev: 0.2
+  e_max_gev: 500.0
+  zenith_max_deg: 70.0
+output:
+  root: data_full/gold_fastsim_closure
+  keep_hits: 0.01
+paths:
+  scenes: data_full/scenes
+  labels: data_full/labels_ext
+blocks:
+  - name: closure_slice
+    trajectories: [traj_0001, traj_0002, traj_0003, traj_0004, traj_0006, traj_0005]
+    states: all
+    windows: 1
+    muons_per_window: 1.0e7
+    order: state_major
+    last: [traj_0005]

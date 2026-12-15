@@ -7,8 +7,12 @@
 Defaults for windows / muons / generator / seed are read from the campaign
 YAML when ``--config`` is given (keys ``windows.per_step``,
 ``windows.muons_per_window``, ``generator.*``, ``campaign.seed``); explicit
-flags always win. ``--engine geant4`` is rejected with a pointer to the
-Geant4 application in ``sim/`` (built binary ``vega4d_sim``).
+flags always win.
+
+Campaign mode (``--campaign YAML``, ``--features-only`` or ``--engine geant4``)
+hands over to ``vega4d.campaign``: a resumable runner that drives the Geant4
+binary ``sim/build/vega4d_sim`` or the fast engine, featurizes every window as
+it is produced and keeps only a QC sample of the hits.
 """
 
 from __future__ import annotations
@@ -30,9 +34,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--engine", default="fastsim", choices=["fastsim", "geant4"],
                    help="only 'fastsim' is served by this CLI")
-    p.add_argument("--scenes", required=True,
+    p.add_argument("--scenes", default=None,
                    help="scene JSON file or directory of scene JSONs")
-    p.add_argument("--out", required=True, help="output directory for hits files")
+    p.add_argument("--out", default=None,
+                   help="output directory for hits files (campaign mode: the output root)")
     p.add_argument("--windows", type=int, default=None,
                    help="observation windows per scene (default: config or 1)")
     p.add_argument("--muons", type=int, default=None,
@@ -49,7 +54,28 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--manifest", default=None,
                    help="campaign_manifest.json (full or sliced): simulate only its scenes")
     p.add_argument("--jobs", type=int, default=1,
-                   help="scenes simulated concurrently (default 1 = serial)")
+                   help="scenes (campaign mode: windows) simulated concurrently")
+    g = p.add_argument_group(
+        "campaign mode (resumable, featurize-as-you-go; see vega4d.campaign)",
+        "entered by --campaign, --features-only or --engine geant4")
+    g.add_argument("--campaign", default=None,
+                   help="campaign YAML with blocks in priority order")
+    g.add_argument("--features-only", action="store_true",
+                   help="featurize each window as it is simulated and do not keep the hits "
+                        "(except the --keep-hits sample)")
+    g.add_argument("--keep-hits", type=float, default=None,
+                   help="fraction of events whose hits are kept as a QC sample "
+                        "(with --features-only; default 0.01; a block's own keep_hits wins)")
+    g.add_argument("--resume", action="store_true",
+                   help="skip windows that already have a done-marker")
+    g.add_argument("--probe", nargs="?", const=600.0, default=None, type=float,
+                   help="run the first windows for this many seconds (default 600), print "
+                        "throughput and ETA, save nothing")
+    g.add_argument("--dry-run", action="store_true", help="print the plan and the disk estimate")
+    g.add_argument("--assemble-only", action="store_true",
+                   help="build the h5 files of every complete block and exit")
+    g.add_argument("--max-windows", type=int, default=None,
+                   help="stop after this many windows (testing)")
     return p
 
 
@@ -104,16 +130,18 @@ def _load_config(path: str | None) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
-    if args.engine != "fastsim":
-        print(
-            "error: vega4d-simulate only ships the fast engine. For the "
-            "physics-faithful Geant4 engine build the app in sim/ and run its "
-            "binary directly:\n"
-            "  vega4d_sim --scene scene.json --out hits.csv.gz --nmuons N --seed S",
-            file=sys.stderr,
-        )
-        return 2
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.campaign or args.features_only or args.engine == "geant4":
+        if not args.campaign and not (args.scenes and args.out):
+            parser.error("campaign mode needs --campaign, or --scenes and --out")
+        if args.features_only and args.keep_hits is None:
+            args.keep_hits = 0.01
+        from ..campaign.cli import main as campaign_main
+
+        return campaign_main(args)
+    if not (args.scenes and args.out):
+        parser.error("--scenes and --out are required")
 
     cfg = _load_config(args.config)
     windows_cfg = cfg.get("windows", {}) or {}

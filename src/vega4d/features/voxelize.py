@@ -50,6 +50,7 @@ from . import poca, tracks
 __all__ = [
     "DEFAULT_RESPONSE",
     "detected_secondaries",
+    "WindowAccumulator",
     "S1_CHANNELS",
     "S2_CHANNELS",
     "voxel_indices",
@@ -205,6 +206,133 @@ def _stream2_vectors(sec_all: pd.DataFrame, events: pd.DataFrame) -> np.ndarray:
     return vec
 
 
+_QC_KEYS = ("n_events_seen", "n_dropped_missing_planes", "n_fitted", "n_poca_outside",
+            "n_parallel", "n_accepted", "n_secondary_rows", "n_secondary_detected",
+            "n_sec_neutrino", "n_sec_photon", "n_sec_photon_detected",
+            "n_sec_neutral_other", "n_sec_charged_below_threshold")
+
+
+class WindowAccumulator:
+    """Feature sums of one window, fed with hits in pieces.
+
+    ``add(df)`` takes a DataFrame of hits holding COMPLETE events (every row of
+    an event in the same piece) and events in ascending ``event_id`` order
+    across pieces; ``finalize()`` returns ``(s1, s2, qc)``.
+
+    Feeding a window in one piece or in many gives bit-identical tensors: the
+    per-voxel sums are accumulated event by event in ``event_id`` order in
+    float64 either way, and divided by the counts once at the end. This is
+    what lets the simulation runner featurize a 10^7-muon window as the engine
+    produces it, without the hits ever being held in memory or on disk.
+    """
+
+    def __init__(
+        self,
+        secondary_ekin_min_mev: float = DEFAULT_RESPONSE["secondary_ekin_min_mev"],
+        photon_conversion_prob: float = DEFAULT_RESPONSE["photon_conversion_prob"],
+    ) -> None:
+        self.response = {"secondary_ekin_min_mev": float(secondary_ekin_min_mev),
+                         "photon_conversion_prob": float(photon_conversion_prob)}
+        self.counts = np.zeros(_N3)
+        self.s1_sum = np.zeros((S1_CHANNELS - 1, _N3))
+        self.s2_sum = np.zeros((S2_CHANNELS, _N3))
+        self.qc = {k: 0 for k in _QC_KEYS}
+        self._last_event = None
+
+    def add(self, df: pd.DataFrame) -> None:
+        if df.empty:
+            return
+        first = int(df["event_id"].min())
+        if self._last_event is not None and first <= self._last_event:
+            raise ValueError(
+                f"pieces must hold complete events in ascending event_id order "
+                f"(got event {first} after {self._last_event})")
+        self._last_event = int(df["event_id"].max())
+
+        events, qc = tracks.fit_tracks(df)
+        for k, v in qc.items():
+            self.qc[k] += int(v)
+        sec, sec_counts = detected_secondaries(df, **self.response)
+        for k, v in sec_counts.items():
+            self.qc[k] += int(v)
+        if events.empty:
+            return
+
+        p_in = _line_point(
+            events["ax_in"].to_numpy(), events["ay_in"].to_numpy(),
+            events["bx_in"].to_numpy(), events["by_in"].to_numpy(), 0.0,
+        )
+        p_out = _line_point(
+            events["ax_out"].to_numpy(), events["ay_out"].to_numpy(),
+            events["bx_out"].to_numpy(), events["by_out"].to_numpy(), 0.0,
+        )
+        d_in = np.stack(
+            [events["bx_in"].to_numpy(), events["by_in"].to_numpy(),
+             np.ones(len(events))], axis=1,
+        )
+        d_out = np.stack(
+            [events["bx_out"].to_numpy(), events["by_out"].to_numpy(),
+             np.ones(len(events))], axis=1,
+        )
+        res = poca.poca_lines(p_in, d_in, p_out, d_out)
+        self.qc["n_parallel"] += int(res["parallel"].sum())
+
+        flat, inside = voxel_indices(res["poca"])
+        self.qc["n_poca_outside"] += int((~inside).sum())
+        if not np.any(inside):
+            return
+
+        acc_events = events.loc[inside].reset_index(drop=True)
+        flat = flat[inside]
+        pv = res["poca"][inside]
+        self.qc["n_accepted"] += int(len(acc_events))
+
+        # track_length_ratio: (entry->PoCA->exit path) / (entry->exit chord)
+        entry = _line_point(
+            acc_events["ax_in"].to_numpy(), acc_events["ay_in"].to_numpy(),
+            acc_events["bx_in"].to_numpy(), acc_events["by_in"].to_numpy(),
+            +BLOCK_HALF_MM,
+        )
+        exit_ = _line_point(
+            acc_events["ax_out"].to_numpy(), acc_events["ay_out"].to_numpy(),
+            acc_events["bx_out"].to_numpy(), acc_events["by_out"].to_numpy(),
+            -BLOCK_HALF_MM,
+        )
+        path = np.linalg.norm(pv - entry, axis=1) + np.linalg.norm(exit_ - pv, axis=1)
+        chord = np.linalg.norm(exit_ - entry, axis=1)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            tlr = np.where(chord > 0, path / chord, 1.0)
+
+        np.add.at(self.counts, flat, 1.0)
+        s1_vals = np.stack(
+            [
+                acc_events["theta_x"].to_numpy(),
+                acc_events["theta_y"].to_numpy(),
+                acc_events["theta_total"].to_numpy(),
+                acc_events["dx"].to_numpy(),
+                acc_events["dy"].to_numpy(),
+                acc_events["delta_e"].to_numpy(),
+                tlr,
+                acc_events["edep_primary_sum"].to_numpy(),
+            ]
+        )
+        for c in range(S1_CHANNELS - 1):
+            np.add.at(self.s1_sum[c], flat, s1_vals[c])
+        s2_vals = _stream2_vectors(sec, acc_events)
+        for c in range(S2_CHANNELS):
+            np.add.at(self.s2_sum[c], flat, s2_vals[c])
+
+    def finalize(self) -> tuple[np.ndarray, np.ndarray, dict]:
+        counts = self.counts
+        with np.errstate(divide="ignore", invalid="ignore"):
+            s1_mean = np.where(counts > 0, self.s1_sum / counts, 0.0)
+            s2_mean = np.where(counts > 0, self.s2_sum / counts, 0.0)
+        s1_full = np.concatenate([s1_mean, counts[None, :]], axis=0)
+        s1 = s1_full.reshape(S1_CHANNELS, VOXEL_N, VOXEL_N, VOXEL_N).astype(np.float32)
+        s2 = s2_mean.reshape(S2_CHANNELS, VOXEL_N, VOXEL_N, VOXEL_N).astype(np.float32)
+        return s1, s2, dict(self.qc)
+
+
 def featurize_window(
     hits,
     secondary_ekin_min_mev: float = DEFAULT_RESPONSE["secondary_ekin_min_mev"],
@@ -217,84 +345,6 @@ def featurize_window(
     detector response rule kept and dropped).
     """
     df = tracks.load_hits(hits) if not isinstance(hits, pd.DataFrame) else hits
-    events, qc = tracks.fit_tracks(df)
-    qc = dict(qc)
-    sec, sec_counts = detected_secondaries(df, secondary_ekin_min_mev, photon_conversion_prob)
-    qc.update(sec_counts)
-    qc.setdefault("n_poca_outside", 0)
-    qc.setdefault("n_parallel", 0)
-    qc["n_accepted"] = 0
-
-    s1 = np.zeros((S1_CHANNELS, VOXEL_N, VOXEL_N, VOXEL_N), dtype=np.float32)
-    s2 = np.zeros((S2_CHANNELS, VOXEL_N, VOXEL_N, VOXEL_N), dtype=np.float32)
-    if events.empty:
-        return s1, s2, qc
-
-    p_in = _line_point(
-        events["ax_in"].to_numpy(), events["ay_in"].to_numpy(),
-        events["bx_in"].to_numpy(), events["by_in"].to_numpy(), 0.0,
-    )
-    p_out = _line_point(
-        events["ax_out"].to_numpy(), events["ay_out"].to_numpy(),
-        events["bx_out"].to_numpy(), events["by_out"].to_numpy(), 0.0,
-    )
-    d_in = np.stack(
-        [events["bx_in"].to_numpy(), events["by_in"].to_numpy(),
-         np.ones(len(events))], axis=1,
-    )
-    d_out = np.stack(
-        [events["bx_out"].to_numpy(), events["by_out"].to_numpy(),
-         np.ones(len(events))], axis=1,
-    )
-    res = poca.poca_lines(p_in, d_in, p_out, d_out)
-    qc["n_parallel"] = int(res["parallel"].sum())
-
-    flat, inside = voxel_indices(res["poca"])
-    qc["n_poca_outside"] = int((~inside).sum())
-    if not np.any(inside):
-        return s1, s2, qc
-
-    acc_events = events.loc[inside].reset_index(drop=True)
-    flat = flat[inside]
-    pv = res["poca"][inside]
-    qc["n_accepted"] = int(len(acc_events))
-
-    # track_length_ratio: (entry->PoCA->exit path) / (entry->exit chord)
-    entry = _line_point(
-        acc_events["ax_in"].to_numpy(), acc_events["ay_in"].to_numpy(),
-        acc_events["bx_in"].to_numpy(), acc_events["by_in"].to_numpy(),
-        +BLOCK_HALF_MM,
-    )
-    exit_ = _line_point(
-        acc_events["ax_out"].to_numpy(), acc_events["ay_out"].to_numpy(),
-        acc_events["bx_out"].to_numpy(), acc_events["by_out"].to_numpy(),
-        -BLOCK_HALF_MM,
-    )
-    path = np.linalg.norm(pv - entry, axis=1) + np.linalg.norm(exit_ - pv, axis=1)
-    chord = np.linalg.norm(exit_ - entry, axis=1)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        tlr = np.where(chord > 0, path / chord, 1.0)
-
-    counts = np.zeros(_N3)
-    np.add.at(counts, flat, 1.0)
-
-    s1_vals = np.stack(
-        [
-            acc_events["theta_x"].to_numpy(),
-            acc_events["theta_y"].to_numpy(),
-            acc_events["theta_total"].to_numpy(),
-            acc_events["dx"].to_numpy(),
-            acc_events["dy"].to_numpy(),
-            acc_events["delta_e"].to_numpy(),
-            tlr,
-            acc_events["edep_primary_sum"].to_numpy(),
-        ]
-    )
-    s1_mean = _mean_scatter(s1_vals, flat, counts)
-    s1_full = np.concatenate([s1_mean, counts[None, :]], axis=0)
-    s1 = s1_full.reshape(S1_CHANNELS, VOXEL_N, VOXEL_N, VOXEL_N).astype(np.float32)
-
-    s2_vals = _stream2_vectors(sec, acc_events)
-    s2_mean = _mean_scatter(s2_vals, flat, counts)
-    s2 = s2_mean.reshape(S2_CHANNELS, VOXEL_N, VOXEL_N, VOXEL_N).astype(np.float32)
-    return s1, s2, qc
+    acc = WindowAccumulator(secondary_ekin_min_mev, photon_conversion_prob)
+    acc.add(df)
+    return acc.finalize()

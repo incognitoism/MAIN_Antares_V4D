@@ -1,0 +1,96 @@
+# PHASE A — Geant4 on the laptop, untargeted generator (decided 2026-12-15, night).
+# Replaces the fast-engine pilot and the old gold tier.
+#
+#   vega4d-simulate --engine geant4 --campaign configs/campaign_phaseA.yaml \
+#       --jobs 8 --features-only --keep-hits 0.01 --resume
+#   add --dry-run to see the plan and the disk estimate, --probe to measure
+#   throughput for 10 minutes (nothing is saved), Ctrl-C to stop cleanly.
+#
+# Blocks run in the order written. A window is identified by (physics tag,
+# scene, window) and seeded from (campaign seed, scene, window), so the gold
+# slice reuses windows 0-7 of the deep pairs' scenes instead of simulating them
+# again: 818 windows, 8.18e9 primaries in total (8.5e9 if nothing were shared).
+# Labels are not in the feature files; they are attached from data_full/scenes
+# and data_full/labels_ext when a block's h5 files are assembled.
+schema_version: "0.1.0"
+campaign:
+  name: vega4d_phaseA_v1
+  seed: 42600907                  # the scene set's campaign seed
+engine: geant4
+geant4:
+  binary: sim/build/vega4d_sim
+  physics: FTFP_BERT
+  cut_mm: 0.1                     # default production cut (0.7 / 0.05 are the systematics pair)
+  em_option: 0                    # default EM constructor (option 4 is the systematic)
+features:
+  secondary_ekin_min_mev: 1.0
+  photon_conversion_prob: 0.0
+generator:                        # recorded; the Geant4 app's generator is compiled in
+  type: gaisser_plane
+  e_min_gev: 0.2
+  e_max_gev: 500.0
+  zenith_max_deg: 70.0
+output:
+  root: data_full/phaseA
+  keep_hits: 0.01                 # QC sample: all hits of 1 % of the events
+paths:
+  scenes: data_full/scenes
+  labels: data_full/labels_ext
+blocks:
+  # A1 — six uniform calibration blocks, 2e7 each; full hits kept (5.6 GB).
+  - name: A1_calibration
+    scenes_dir: data_full/scenes_calib
+    scenes: [calib_CONCRETE_t00, calib_STEEL_t00, calib_RUST_t00,
+             calib_CONCRETE_WET_t00, calib_CONCRETE_HONEY_t00, calib_CAGE_t00]
+    windows: 2
+    muons_per_window: 1.0e7
+    keep_hits: 1.0
+  # A1 extras — production-cut pair and EM option 4 on the cage block, full statistics.
+  # relative_speed: measured 15 Dec against cut 0.1 / option 0 (ETA only).
+  - name: A1_cut0.7
+    scenes_dir: data_full/scenes_calib
+    scenes: [calib_CAGE_t00]
+    windows: 2
+    muons_per_window: 1.0e7
+    keep_hits: 1.0
+    relative_speed: 1.2
+    geant4: {cut_mm: 0.7}
+  - name: A1_cut0.05
+    scenes_dir: data_full/scenes_calib
+    scenes: [calib_CAGE_t00]
+    windows: 2
+    muons_per_window: 1.0e7
+    keep_hits: 1.0
+    relative_speed: 0.91
+    geant4: {cut_mm: 0.05}
+  - name: A1_em4
+    scenes_dir: data_full/scenes_calib
+    scenes: [calib_CAGE_t00]
+    windows: 2
+    muons_per_window: 1.0e7
+    keep_hits: 1.0
+    relative_speed: 0.24
+    geant4: {em_option: 4}
+  # A2 — deep delamination pair: baseline state and the first changed state
+  # (the trajectory's onset step), 64 windows x 1e7 = 10 days of exposure per frame.
+  - name: A2_deep_delamination
+    trajectories: [traj_0002]
+    states: [0, onset]
+    windows: 64
+    muons_per_window: 1.0e7
+  # A3 — gold slice: first trajectory of each kind, 12 states, 8 x 1e7 per state
+  # (tier-B exposure). State by state across the five changing/healthy kinds,
+  # honeycomb_static last.
+  - name: A3_gold_slice
+    trajectories: [traj_0001, traj_0002, traj_0003, traj_0004, traj_0006, traj_0005]
+    states: all
+    windows: 8
+    muons_per_window: 1.0e7
+    order: state_major
+    last: [traj_0005]
+  # A4 — deep healthy pair, same states and exposure as A2.
+  - name: A4_deep_healthy
+    trajectories: [traj_0006]
+    states_from: A2_deep_delamination
+    windows: 64
+    muons_per_window: 1.0e7

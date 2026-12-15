@@ -86,6 +86,74 @@ def _load_scene_object(scene_path: Path):
     return load_scene(scene_path)
 
 
+def hits_csv_bytes(df) -> bytes:
+    """The hits table exactly as it is written to ``hits_*.csv.gz`` (before gzip)."""
+    return df.to_csv(index=False, float_format=_CSV_FLOAT_FORMAT, lineterminator="\n").encode()
+
+
+def simulate_window(
+    material_fn,
+    material_ids,
+    sid: str,
+    w: int,
+    n_muons: int,
+    seed: int,
+    generator: str = "gaisser_plane",
+    *,
+    step_mm: float = 10.0,
+    e_range_gev: tuple[float, float] = (0.2, 500.0),
+    zen_max_deg: float = 70.0,
+    e_cutoff_mev: float = 10.0,
+    with_secondaries: bool = True,
+    secondary_params: dict | None = None,
+    batch: int | None = None,
+):
+    """One window in memory: ``(hits DataFrame, sidecar dict)``.
+
+    ``batch`` = None: the whole window from ``default_rng([seed, crc32(sid), w])``
+    (the stream ``simulate_scene`` has always used). With ``batch`` = b >= 0 the
+    stream is ``[seed, crc32(sid), w, b]``: a window too large for memory is
+    simulated as a sequence of batches by the campaign runner."""
+    source_area_cm2 = (2.0 * SOURCE_HALF_MM / 10.0) ** 2
+    scene_key = zlib.crc32(sid.encode("utf-8"))
+    key = [int(seed), int(scene_key), int(w)] + ([] if batch is None else [int(batch)])
+    rng = np.random.default_rng(key)
+    df, stats = transport.transport_primaries(
+        rng,
+        int(n_muons),
+        material_fn,
+        generator=generator,
+        e_range_gev=e_range_gev,
+        zen_max_deg=zen_max_deg,
+        step_mm=step_mm,
+        e_cutoff_mev=e_cutoff_mev,
+        with_secondaries=with_secondaries,
+        secondary_params=secondary_params,
+        material_ids=material_ids,
+    )
+    meta = {
+        "n_primaries": int(n_muons),
+        "seed": int(seed),
+        "engine": "fastsim",
+        "generator": generator,
+        "equivalent_livetime_days": flux.equivalent_livetime_days(
+            int(n_muons), source_area_cm2,
+            e_range_gev=e_range_gev, zen_max_deg=zen_max_deg,
+        ),
+        # livetime bookkeeping (flux.py): integral of the generated spectrum
+        # over the generated window, and the thrown-per-day it implies
+        "flux_window_per_cm2_min": flux.flux_window_per_cm2_min(e_range_gev, zen_max_deg),
+        "thrown_per_day": flux.thrown_per_day(source_area_cm2, e_range_gev, zen_max_deg),
+        "site_normalisation": 1.0,
+        "schema_version": SCHEMA_VERSION,
+        # informative extras (not required by the contract):
+        "scene_id": sid,
+        "window": w,
+        "stats": stats,
+    }
+    return df, meta
+
+
 def simulate_scene(
     scene,
     out_dir,
@@ -133,55 +201,21 @@ def simulate_scene(
             material_fn, ids = resolve_material_fn(scene)
             material_ids = material_ids if material_ids is not None else ids
 
-    source_area_cm2 = (2.0 * SOURCE_HALF_MM / 10.0) ** 2
-    scene_key = zlib.crc32(sid.encode("utf-8"))
     written: list[Path] = []
 
     for w in range(n_windows):
-        rng = np.random.default_rng([int(seed), int(scene_key), int(w)])
-        df, stats = transport.transport_primaries(
-            rng,
-            int(n_muons),
-            material_fn,
-            generator=generator,
-            e_range_gev=e_range_gev,
-            zen_max_deg=zen_max_deg,
-            step_mm=step_mm,
-            e_cutoff_mev=e_cutoff_mev,
-            with_secondaries=with_secondaries,
+        df, meta = simulate_window(
+            material_fn, material_ids, sid, w, int(n_muons), int(seed), generator,
+            step_mm=step_mm, e_range_gev=e_range_gev, zen_max_deg=zen_max_deg,
+            e_cutoff_mev=e_cutoff_mev, with_secondaries=with_secondaries,
             secondary_params=secondary_params,
-            material_ids=material_ids,
         )
         base = hits_basename(sid, w)
         csv_path = out_dir / f"{base}.csv.gz"
-        payload = df.to_csv(
-            index=False, float_format=_CSV_FLOAT_FORMAT, lineterminator="\n"
-        ).encode()
         with open(csv_path, "wb") as fh:
             # mtime=0 + empty filename => reproducible gzip bytes
             with gzip.GzipFile(fileobj=fh, mode="wb", mtime=0, filename="") as gz:
-                gz.write(payload)
-
-        meta = {
-            "n_primaries": int(n_muons),
-            "seed": int(seed),
-            "engine": "fastsim",
-            "generator": generator,
-            "equivalent_livetime_days": flux.equivalent_livetime_days(
-                int(n_muons), source_area_cm2,
-                e_range_gev=e_range_gev, zen_max_deg=zen_max_deg,
-            ),
-            # livetime bookkeeping (flux.py): integral of the generated spectrum
-            # over the generated window, and the thrown-per-day it implies
-            "flux_window_per_cm2_min": flux.flux_window_per_cm2_min(e_range_gev, zen_max_deg),
-            "thrown_per_day": flux.thrown_per_day(source_area_cm2, e_range_gev, zen_max_deg),
-            "site_normalisation": 1.0,
-            "schema_version": SCHEMA_VERSION,
-            # informative extras (not required by the contract):
-            "scene_id": sid,
-            "window": w,
-            "stats": stats,
-        }
+                gz.write(hits_csv_bytes(df))
         meta_path = out_dir / f"{base}.meta.json"
         with open(meta_path, "w") as fh:
             json.dump(meta, fh, indent=2, sort_keys=True)
