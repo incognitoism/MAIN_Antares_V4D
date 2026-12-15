@@ -1,0 +1,16 @@
+{
+  "geant4_version": "$Name: geant4-11-03-patch-02 [MT]$",
+  "physics_list": "FTFP_BERT",
+  "generator": "gaisser_plane",
+  "seed": 20261215,
+  "steel_cm": 2,
+  "concrete_cm": 25,
+  "sep_cm": 12,
+  "paddle_thick_cm": 1,
+  "edep_thr_mev": 0.5,
+  "n_primaries": 1000000,
+  "n_top": 965527,
+  "n_bottom": 964619,
+  "n_both": 964619,
+  "paddles": [{"paddle_cm": 5, "sum_w_cm2": 2359310.23638, "sum_w2_cm4": 27957561.9222}, {"paddle_cm": 20, "sum_w_cm2": 205190682.13, "sum_w2_cm4": 53052541222.4}]
+}
