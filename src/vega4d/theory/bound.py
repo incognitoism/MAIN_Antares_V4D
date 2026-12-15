@@ -373,7 +373,10 @@ def detection_delay_days(
     baseline epoch is detectable, comparing the window ending at time t
     against a baseline window of equal length. Returns inf if never within
     ``t_max_days``. Time is quantised to whole windows (a change cannot be
-    declared mid-window). ``window_days`` is days of exposure per window; the
+    declared mid-window). This is the bound's own clock (continuous exposure,
+    windows of any length); on the scene campaign's grid a delay is further
+    quantised to one frame, 331.8 days (``vega4d.timegrid``).
+    ``window_days`` is days of exposure per window; the
     change's sign is not used (|delta| against a one-sided threshold: the
     direction is taken as known, see the module docstring)."""
     n = muons_per_voxel_column(window_days, acceptance, site_normalisation)

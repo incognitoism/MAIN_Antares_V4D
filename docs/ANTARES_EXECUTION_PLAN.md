@@ -342,3 +342,25 @@ headline table from measured six-plane counts (§2 discrepancy) rather than from
 Not changed: `src/vega4d/{physics,scenes,features,theory}`, `schemas/`, `CONTRACTS.md`,
 `schema_version` 0.1.0. The only Geant4-dependent code touched is the clipping block in
 `sim/src/DetectorConstruction.cc` (compile-checked at step 5, not here).
+
+---
+
+## 10. Time grid — decided 2026-12-15 (prompt A step 6)
+
+The scene campaign keeps its 12 states over 3,650 days, 331.8 days apart; nothing is
+regenerated for a finer cadence now.
+
+- **Burn-in** is all windows of state 0 of a structure, and that is its per-structure
+  calibration set (CONTRACTS §9a, `vega4d.timegrid.burn_in_windows`). The "six-month
+  burn-in" of §3 WP4 is therefore state 0 only.
+- **Detection delay** is reported in days from the kinetics onset `t_onset_days` and is
+  quantised to one frame (331.8 days); every table and figure that prints a delay says
+  so (`vega4d.timegrid.format_delay`). Delays shorter than a frame cannot be claimed
+  from this grid.
+- **Future work, after the v1 preprint:** a monthly-cadence subset — the pilot
+  trajectories (two per kind) regenerated with about 120 states 30 days apart over the
+  same 3,650 days, same seeds and kinetics, so that delay is resolved to a month and a
+  six-month burn-in becomes six frames. It needs `steps_per_trajectory` and the window
+  budget per state rescaled (the exposure per state falls by the same factor), and it
+  is a new scene directory, not a rewrite of `data_full/scenes`.
+

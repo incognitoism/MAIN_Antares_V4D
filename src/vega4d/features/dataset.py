@@ -205,6 +205,11 @@ def trajectory_metadata(scenes_dir, labels_dir=None) -> dict[str, dict]:
                 rec.update({k: v for k, v in tr.items()
                             if k not in ("scenes", "steps", "scene_ids")
                             and not k.startswith("n_changed")})
+                sc = tr.get("scenes")
+                if (isinstance(sc, list) and len(sc) >= 2 and isinstance(sc[0], dict)
+                        and "t_days" in sc[0]):
+                    rec["frame_interval_days"] = (
+                        (float(sc[-1]["t_days"]) - float(sc[0]["t_days"])) / (len(sc) - 1))
     return out
 
 
@@ -435,6 +440,14 @@ def write_trajectory_h5(
         a["onset_step"] = -1 if on_step is None else int(on_step)
         if "exposure_class" in traj_meta:
             a["exposure_class"] = str(traj_meta["exposure_class"])
+        # time grid (contract 9a): burn-in is every window of state 0; delays are
+        # quantised to one frame
+        a["burn_in_step"] = 0
+        a["has_burn_in"] = bool(any(sf.step_index == 0 for sf in steps))
+        fi = traj_meta.get("frame_interval_days")
+        if fi is None and t_steps >= 2 and steps[-1].step_index != steps[0].step_index:
+            fi = (t_days[-1] - t_days[0]) / (steps[-1].step_index - steps[0].step_index)
+        a["frame_interval_days"] = float("nan") if fi is None else float(fi)
         a["has_gtx"] = bool(gtx)
         for key in RUN_KEYS:
             if key in run:

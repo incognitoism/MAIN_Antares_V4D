@@ -156,9 +156,17 @@ Per trajectory, attrs:
 - kinetics: `kinetics` (JSON: `icorr_uA_cm2`, `L_max_mm`, `D_m2_s`, `t_init_days`, …, kind-dependent), `world_material`, `onset_days` (JSON), `onset_steps` (JSON), `t_onset_days` (NaN = none), `onset_step` (−1 = none) as in §4a;
 - run: `engine`, `generator`, `flux_window_per_cm2_min`, `thrown_per_day`, `site_normalisation`, and for Geant4 `geant4_version`, `physics_list`, `em_constructor`, `physics_constructors`, `production_cut_mm`, `threads`. Every window of a file must agree on these; a mix is refused;
 - detector response: `secondary_ekin_min_mev`, `photon_conversion_prob` (§8);
+- time grid (§9a): `frame_interval_days`, `burn_in_step` (0), `has_burn_in`;
 - bookkeeping: `seeds` (JSON), `qc` (JSON, per window), `config` (JSON snapshot of the campaign config).
 
 `vega4d.features.dataset.read_trajectory_h5(path)` returns all of the metadata as plain Python.
+
+### 9a. Time grid, burn-in and detection delay (decision of 2026-12-15; `vega4d.timegrid`)
+
+- The grid stays at **12 states over 3,650 days, one every 331.8 days** (`frame_interval_days`). No finer cadence is generated now.
+- **Burn-in = all windows of state 0.** It is the per-structure calibration set: the only data of a structure known to predate any change. A detector or guarantee layer calibrates a structure on these windows (and on other, stable structures), never on a later state. `timegrid.burn_in_windows(features, step_index)` returns them; a file without state 0 (`has_burn_in` false) cannot be calibrated on its own.
+- **Detection delay** is reported in days of structure time from the kinetics onset `t_onset_days` (§4a) to the time of the first alarming state, and it is **quantised to one frame (331.8 days)**: an alarm can only be raised at a state, so the delay is never shorter than the gap from the onset to the next state (the "grid floor", between 0 and 331.8 days) and detectors differ by whole frames. Wherever a delay is printed this is said: `timegrid.format_delay` is the only formatter. An alarm before the onset, or on a structure with no onset, is a false alarm, not a negative delay.
+- Days of structure time (`state/t_days`) are not days of muon exposure (`window/livetime_days`); the exposure per state is `state/livetime_days`.
 
 ## 10. CLIs (entry points in pyproject)
 
