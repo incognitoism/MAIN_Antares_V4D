@@ -84,6 +84,7 @@ event_id,plane_id,track_id,parent_id,pdg,is_primary,x_mm,y_mm,z_mm,px_MeV,py_MeV
 
 - `is_primary`=1 iff the primary muon (Geant4 track_id 1; fastsim: one primary per event, synthetic secondaries track_id > 1).
 - Fastsim secondaries carry `pdg` ∈ {11, −11, 22} with approximate kinematics; identical column shape.
+- The file is **truth, not detector response**: every particle that reaches a plane is written with `pdg` and `ekin_MeV`, including photons, neutrons and (Geant4) neutrinos from muon decay. Neither engine applies a detection threshold or kills a track; what counts as detected is the §8 detector response rule.
 - Sidecar `hits_{scene_id}_w{window:03d}.meta.json`: `{"n_primaries": int, "seed": int, "engine": "geant4|fastsim", "generator": str, "equivalent_livetime_days": float, "flux_window_per_cm2_min": float, "thrown_per_day": float, "site_normalisation": float, "schema_version": "0.1.0"}`.
 
 ## 7. Degradation kinetics (defaults in `configs/degradation.yaml`; cite in docstrings)
@@ -101,6 +102,16 @@ Per (scene, window): least-squares incoming line from planes 0–2 primary hits,
 - **Stream 1 — scattering, float32 [9,20,20,20]**, accumulated at the PoCA voxel (mean over events unless noted): 0 θx, 1 θy, 2 θtotal, 3 Δx, 4 Δy (lateral displacement at z=0 between the two extrapolated lines), 5 ΔE (ekin in − out, 0 if unavailable), 6 track_length_ratio (path/chord proxy), 7 primary edep summed over planes, 8 event count (raw count).
 - **Stream 2 — shower, float32 [40,20,20,20]**, per-event 40-vector mean-accumulated at the same PoCA voxel: for each plane p ∈ 0..5: [e⁻ count, γ count, e⁺ count, Σedep of secondaries, σxy of secondary hits, σt] (36); 37 shower asymmetry (upper−lower)/(upper+lower) secondary counts; 38 secondary/primary edep ratio; 39 total secondary count.
 - Normalization stats from train split only; stored `norm_stats.json`.
+
+**Detector response rule (set 2026-12-15; implemented in the featurizer, never in the engines).** The hits file is truth: both engines write every particle that reaches a plane, with `pdg` and `ekin_MeV`, and apply no detection threshold (§6). What a tracking plane *detects* is decided here:
+
+- A **secondary track** is a non-primary particle that is **charged** (e±, μ±, π±, K±, p, ions) and whose kinetic energy at the plane is at least `secondary_ekin_min_mev`. The threshold is a config value (`features.secondary_ekin_min_mev`; default 1.0 MeV until the detector technology fixes it) and is recorded in the dataset attrs.
+- **Neutrinos never count**, in any channel.
+- **Photons do not count** until a conversion model exists: the γ-count channels of Stream 2 stay in the layout and are written as zero, and photons are excluded from Σedep, σxy, σt, the asymmetry, the edep ratio and the total secondary count.
+- Neutral hadrons (n, K⁰, …) do not count.
+- The same rule applies to both engines' files, so Geant4 and fast-engine tensors are comparable channel by channel.
+
+Until the featurizer implements this (prompt A step 3), `vega4d-featurize` still counts every non-primary row, photons included.
 
 ## 9. Dataset (HDF5, one file per trajectory)
 

@@ -174,3 +174,49 @@ unless noted:
 
 Not changed on the strength of a laptop number: `batch.geant4_muons_per_sec`
 (25) in `aws/aws_config.yaml`.
+
+## Physics report and Smoke E, 2026-12-15 — LAPTOP, NOT GRAVITON
+
+Why Geant4 is fast here: nothing is omitted. The run is serial
+(`G4RunManagerType::SerialOnly`, one thread; the rate is primaries divided by
+the wall time of the event loop on one core, start-up excluded).
+
+| Setting | Value (from the run log and sidecar) |
+|---|---|
+| Physics list | `FTFP_BERT` |
+| Constructors registered | `G4EmStandard`, `G4GammaLeptoNuclearPhys`, `Decay`, `hElasticWEL_CHIPS_XS`, `hInelastic FTFP_BERT`, `stopping`, `ionInelasticFTFP_BIC`, `neutronTrackingCut` |
+| EM constructor | `G4EmStandard` (option 0) |
+| Production cut as set | 0.7 mm, γ/e⁻/e⁺/proton, one region (`DefaultRegionForTheWorld`) |
+| As Geant4 prints it: air | γ 990 eV, e⁻ 990 eV, e⁺ 990 eV, p 70 keV |
+| As Geant4 prints it: concrete | γ 4.92 keV, e⁻ 433 keV, e⁺ 419 keV, p 70 keV |
+| As Geant4 prints it: iron | γ 17.2 keV, e⁻ 955 keV, e⁺ 907 keV, p 70 keV |
+| Tracking cuts, kills, `G4UserLimits`, step limiter | none in `sim/`. No stacking or stepping action. The tracking action only counts. The one cut that exists is the list's own `neutronTrackingCut` (standard: neutrons after 10 µs). Tracks are followed past the last plane until they leave the world. |
+| Steps per primary (20,000 primaries, `traj_0001_t00`) | 35.2 by the primary muon, 117.0 by all tracks |
+| Secondaries created per primary | 47.6 (97 % δ-electrons, most of them in air above 990 eV; 1.3 γ) |
+| Primaries ending inside the block | 0.97 % |
+
+Three quarters of the primaries thrown from the 2.4 m plane never touch a
+tracking plane and cross only air, and about 12 % cross the block. 117 steps
+per primary at 13,500 primaries/s is 1.6 million steps per second per core.
+
+Smoke E, `calib_CAGE`, 200,000 primaries, seed 5, the three runs one after
+another on an idle machine:
+
+| Cut | e⁻ threshold in concrete | Muons/s per core | Charged secondary tracks on the lower planes per 10⁴ primaries (e⁻ / e⁺ / other) | Photons | Median θ² plane 2→3, mrad² |
+|---|---|---|---|---|---|
+| 0.7 mm | 433 keV | 13,600 | 195.8 (187.5 / 8.2 / 0.05) | 633 | 61.9 |
+| 0.1 mm | 125 keV | 11,300 | 199.8 (192.3 / 7.5 / 0.10) | 601 | 59.7 |
+| 0.05 mm | 83 keV | 10,300 | 195.1 (187.7 / 7.4 / 0.05) | 615 | 63.2 |
+| fast engine | n/a | 8,700 | 4.8 (3.5 / 1.3 / 0) | 7.8 | 71.9 |
+
+Each charged total rests on about 3,900 tracks (±1.6 %). The two lower cuts
+agree within 2.4 % (charged) and 2.3 % (photons): **converged; 0.1 mm is the
+converged cut and 11,300 muons/s per core the planning number (laptop).** The
+0.7 mm default agrees with both within 2.5 % (charged) and 5 % (photons).
+Six-plane fraction 9.29–9.32 %, absorbed 1.00 % at every cut.
+
+Scattering against the fast engine (Highland), same block, by momentum at
+plane 2 (median θ², mrad²; Geant4 at 0.1 mm / fast engine): above 10 GeV/c
+2.0 / 2.6; 3–10 GeV/c 35.0 / 33.0; 1–3 GeV/c 316 / 324; **below 1 GeV/c
+452 / 1,616**. The engines agree above 1 GeV/c and disagree by a factor 3.6
+below it.

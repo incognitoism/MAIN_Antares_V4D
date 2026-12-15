@@ -35,6 +35,11 @@ LOWER_MASK = 0b111000
 SPECIES = {13: "mu-", -13: "mu+", 11: "e-", -11: "e+", 22: "gamma", 2112: "n", 2212: "p",
            211: "pi+", -211: "pi-"}
 
+NEUTRINOS = {12, 14, 16}
+# charged particles a tracking plane can see (ions: PDG codes above 1e9)
+CHARGED = {11, 13, 211, 321, 2212}
+
+
 # Source plane (CONTRACTS.md section 1) and flux.flux_window_per_cm2_min();
 # only used when the sidecar carries no equivalent_livetime_days.
 _SOURCE_AREA_CM2 = 240.0 * 240.0
@@ -55,7 +60,8 @@ def _first(meta: dict, *names, default=None):
 def measure(hits_path, meta_path, wall_seconds: float | None = None) -> dict:
     """Return the measurements as a flat dict (also used for hits_calib/summary.csv)."""
     meta = json.loads(Path(meta_path).read_text())
-    df = pd.read_csv(hits_path, usecols=["event_id", "plane_id", "track_id", "pdg", "is_primary"])
+    df = pd.read_csv(hits_path, usecols=["event_id", "plane_id", "track_id", "pdg", "is_primary",
+                                         "px_MeV", "py_MeV", "pz_MeV", "ekin_MeV"])
     n_thrown = int(meta["n_primaries"])
     if n_thrown <= 0:
         raise ValueError(f"{meta_path}: n_primaries must be positive")
@@ -78,6 +84,26 @@ def measure(hits_path, meta_path, wall_seconds: float | None = None) -> dict:
     sec_tracks = sec.drop_duplicates(["event_id", "track_id"])
     by_species = sec_tracks["pdg"].value_counts().to_dict()
     per_plane = prim["plane_id"].value_counts().to_dict()
+
+    # --- lower station only (planes 3-5): what a detector below the block sees ----
+    sec_low = sec[sec["plane_id"].isin(LOWER)].drop_duplicates(["event_id", "track_id"])
+    low_by_pdg = sec_low["pdg"].value_counts().to_dict()
+
+    def per1e4(pdgs):
+        return {SPECIES.get(int(k), str(int(k))): low_by_pdg[k] * 1e4 / n_thrown
+                for k in sorted(low_by_pdg, key=lambda k: -low_by_pdg[k]) if pdgs(int(k))}
+
+    # --- scattering of six-plane primaries: angle between the direction at plane 2
+    # (last plane above the block) and at plane 3 (first plane below it) ----------
+    six_events = mask.index[mask == ALL_SIX_MASK]
+    cols = ["px_MeV", "py_MeV", "pz_MeV"]
+    p_in = prim[prim["plane_id"] == 2].set_index("event_id").loc[six_events, cols].to_numpy()
+    p_out = prim[prim["plane_id"] == 3].set_index("event_id").loc[six_events, cols].to_numpy()
+    theta2 = np.array([])
+    if len(six_events):
+        cosang = np.einsum("ij,ij->i", p_in, p_out) / (
+            np.linalg.norm(p_in, axis=1) * np.linalg.norm(p_out, axis=1))
+        theta2 = np.arccos(np.clip(cosang, -1.0, 1.0)) ** 2
 
     wall = wall_seconds if wall_seconds is not None else _first(meta, "wall_seconds", "wall_s")
     n_absorbed = _first(meta, "n_absorbed")
@@ -104,6 +130,15 @@ def measure(hits_path, meta_path, wall_seconds: float | None = None) -> dict:
         "n_secondary_hits": int(len(sec)),
         "secondaries_per_1e4": {SPECIES.get(int(k), str(int(k))): v * 1e4 / n_thrown
                                 for k, v in sorted(by_species.items(), key=lambda kv: -kv[1])},
+        "lower_secondaries_per_1e4_charged": per1e4(lambda k: abs(k) in CHARGED),
+        "lower_secondaries_per_1e4_photons": per1e4(lambda k: k == 22),
+        "lower_secondaries_per_1e4_neutral_other": per1e4(
+            lambda k: abs(k) not in CHARGED and k != 22 and abs(k) not in NEUTRINOS),
+        "theta2_lower_mean_mrad2": float(theta2.mean() * 1e6) if theta2.size else None,
+        "theta2_lower_median_mrad2": float(np.median(theta2) * 1e6) if theta2.size else None,
+        "theta2_lower_mean_below_100mrad_mrad2": (
+            float(theta2[theta2 < 0.01].mean() * 1e6) if (theta2 < 0.01).any() else None),
+        "theta2_lower_frac_above_100mrad": float((theta2 >= 0.01).mean()) if theta2.size else None,
         "n_hits_primary": int(len(prim)),
         "primary_hits_per_plane": {int(p): per_plane.get(p, 0) / n_thrown for p in UPPER + LOWER},
         "equivalent_livetime_days": float(livetime),
@@ -149,6 +184,22 @@ def format_report(m: dict) -> str:
     ]
     for name, v in m["secondaries_per_1e4"].items():
         lines.append(f"    {name:<6} {v:10.2f}")
+    charged = m["lower_secondaries_per_1e4_charged"]
+    lines.append(f"secondary tracks on the LOWER planes per 1e4 primaries, charged: "
+                 f"{sum(charged.values()):.2f} total (neutrinos excluded)")
+    for name, v in charged.items():
+        lines.append(f"    {name:<6} {v:10.2f}")
+    lines.append(f"    photons (listed separately): "
+                 f"{sum(m['lower_secondaries_per_1e4_photons'].values()):.2f}")
+    other = m["lower_secondaries_per_1e4_neutral_other"]
+    if other:
+        lines.append("    other neutral: " + ", ".join(f"{k} {v:.2f}" for k, v in other.items()))
+    if m["theta2_lower_mean_mrad2"] is not None:
+        lines.append(f"primary scattering, plane 2 -> plane 3 (six-plane primaries): "
+                     f"mean theta^2 {m['theta2_lower_mean_mrad2']:.1f} mrad^2, "
+                     f"median {m['theta2_lower_median_mrad2']:.2f} mrad^2, "
+                     f"mean below 100 mrad {m['theta2_lower_mean_below_100mrad_mrad2']:.1f} mrad^2 "
+                     f"({100 * m['theta2_lower_frac_above_100mrad']:.2f} % above)")
     lines.append("mean primary hits per plane (per thrown primary):")
     for p, v in m["primary_hits_per_plane"].items():
         lines.append(f"    plane {p}  {v:.5f}")

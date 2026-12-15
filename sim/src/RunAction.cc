@@ -10,6 +10,9 @@
 #include <utility>
 
 #include "G4Run.hh"
+#include "G4Track.hh"
+#include "G4SystemOfUnits.hh"
+#include "G4Version.hh"
 #include "globals.hh"
 
 #include "MuonSampler.hh"
@@ -46,11 +49,12 @@ std::string jsonEscape(const std::string& s) {
 }  // namespace
 
 RunAction::RunAction(std::string outPath, std::uint64_t seed,
-                     std::string generatorName)
+                     std::string generatorName, RunSettings settings)
     : outPath_(std::move(outPath)),
       metaPath_(metaPathFor(outPath_)),
       generatorName_(std::move(generatorName)),
-      seed_(seed) {}
+      seed_(seed),
+      settings_(std::move(settings)) {}
 
 RunAction::~RunAction() {
   if (gz_ != nullptr) {  // safety net; normally closed in EndOfRunAction
@@ -88,8 +92,26 @@ double RunAction::equivalentLivetimeDays(long long nPrimaries) {
   return static_cast<double>(nPrimaries) / thrownPerDay();
 }
 
+void RunAction::countTrack(const G4Track* track) {
+  const long long steps = track->GetCurrentStepNumber();
+  nStepsAll_ += steps;
+  if (track->GetParentID() == 0) {
+    nStepsPrimary_ += steps;
+    const G4ThreeVector p = track->GetPosition();
+    const double h = settings_.blockHalfMm * mm;
+    if (std::fabs(p.x()) <= h && std::fabs(p.y()) <= h && std::fabs(p.z()) <= h)
+      ++nAbsorbed_;  // stopped or decayed inside the block
+  } else {
+    ++nSecondaries_;
+    ++secondariesByPdg_[track->GetParticleDefinition()->GetPDGEncoding()];
+  }
+}
+
 void RunAction::BeginOfRunAction(const G4Run* /*run*/) {
   nRows_ = 0;
+  nStepsPrimary_ = nStepsAll_ = nSecondaries_ = nAbsorbed_ = 0;
+  secondariesByPdg_.clear();
+  t0_ = std::chrono::steady_clock::now();
   gz_ = gzopen(outPath_.c_str(), "wb");
   if (gz_ == nullptr) {
     G4Exception("vega4d::RunAction::BeginOfRunAction", "vega4d.io.001",
@@ -124,6 +146,12 @@ void RunAction::writeMeta(long long nPrimaries) const {
   }
   std::ostringstream days;
   days << std::setprecision(12) << equivalentLivetimeDays(nPrimaries);
+  std::ostringstream byPdg;
+  bool first = true;
+  for (const auto& kv : secondariesByPdg_) {
+    byPdg << (first ? "" : ", ") << "\"" << kv.first << "\": " << kv.second;
+    first = false;
+  }
   std::ostringstream fluxStr, thrownStr;
   fluxStr << std::setprecision(12) << MuonSampler::windowFluxPerCm2Min();
   thrownStr << std::setprecision(12) << thrownPerDay();
@@ -136,6 +164,19 @@ void RunAction::writeMeta(long long nPrimaries) const {
       << "  \"flux_window_per_cm2_min\": " << fluxStr.str() << ",\n"
       << "  \"thrown_per_day\": " << thrownStr.str() << ",\n"
       << "  \"site_normalisation\": " << kSiteNormalisation << ",\n"
+      << "  \"scene_id\": \"" << jsonEscape(settings_.sceneId) << "\",\n"
+      << "  \"wall_seconds\": " << wallSeconds_ << ",\n"
+      << "  \"threads\": 1,\n"
+      << "  \"geant4_version\": \"" << jsonEscape(G4Version) << "\",\n"
+      << "  \"physics_list\": \"" << jsonEscape(settings_.physicsList) << "\",\n"
+      << "  \"em_constructor\": \"" << jsonEscape(settings_.emConstructor) << "\",\n"
+      << "  \"physics_constructors\": \"" << jsonEscape(settings_.physicsConstructors) << "\",\n"
+      << "  \"production_cut_mm\": " << settings_.cutMm << ",\n"
+      << "  \"n_absorbed\": " << nAbsorbed_ << ",\n"
+      << "  \"n_secondaries\": " << nSecondaries_ << ",\n"
+      << "  \"n_steps_primary\": " << nStepsPrimary_ << ",\n"
+      << "  \"n_steps_all\": " << nStepsAll_ << ",\n"
+      << "  \"secondaries_created_by_pdg\": {" << byPdg.str() << "},\n"
       << "  \"schema_version\": \"" << kSchemaVersion << "\"\n"
       << "}\n";
 }
@@ -146,6 +187,7 @@ void RunAction::EndOfRunAction(const G4Run* run) {
     gz_ = nullptr;
   }
   const long long nPrimaries = run->GetNumberOfEvent();
+  wallSeconds_ = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0_).count();
   writeMeta(nPrimaries);
   G4cout << "vega4d_sim: run finished — " << nPrimaries << " primaries, "
          << nRows_ << " hit rows, equivalent livetime "

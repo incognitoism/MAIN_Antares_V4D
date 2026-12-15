@@ -14,13 +14,15 @@
 #include "G4VUserActionInitialization.hh"
 
 #include "MuonSampler.hh"
+#include "RunAction.hh"
 
 namespace vega4d {
 
 class ActionInitialization : public G4VUserActionInitialization {
  public:
   ActionInitialization(GeneratorMode mode, std::uint64_t seed,
-                       std::string outPath, std::string generatorName);
+                       std::string outPath, std::string generatorName,
+                       RunSettings settings = RunSettings());
 
   void Build() const override;
   void BuildForMaster() const override;
@@ -30,6 +32,7 @@ class ActionInitialization : public G4VUserActionInitialization {
   std::uint64_t seed_;
   std::string outPath_;
   std::string generatorName_;
+  RunSettings settings_;
 };
 
 }  // namespace vega4d

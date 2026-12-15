@@ -41,6 +41,7 @@ add_executable(vega4d_sim
   src/PrimaryGeneratorAction.cc
   src/RunAction.cc
   src/EventAction.cc
+  src/TrackingAction.cc
   src/ActionInitialization.cc
 )
 target_include_directories(vega4d_sim PRIVATE

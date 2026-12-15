@@ -9,7 +9,9 @@
 #ifndef VEGA4D_RUN_ACTION_HH
 #define VEGA4D_RUN_ACTION_HH
 
+#include <chrono>
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -20,12 +22,24 @@
 #include "HitRow.hh"
 
 class G4Run;
+class G4Track;
 
 namespace vega4d {
 
+// What the run was configured with; written verbatim into the sidecar.
+struct RunSettings {
+  std::string sceneId;
+  std::string physicsList;        // reference physics list name
+  std::string emConstructor;      // EM constructor actually registered in it
+  std::string physicsConstructors;  // every registered constructor, comma separated
+  double cutMm = 0.7;             // production cut (range), all particles, whole world
+  double blockHalfMm = 500.0;
+};
+
 class RunAction : public G4UserRunAction {
  public:
-  RunAction(std::string outPath, std::uint64_t seed, std::string generatorName);
+  RunAction(std::string outPath, std::uint64_t seed, std::string generatorName,
+            RunSettings settings = RunSettings());
   ~RunAction() override;
 
   void BeginOfRunAction(const G4Run* run) override;
@@ -33,6 +47,9 @@ class RunAction : public G4UserRunAction {
 
   // Append rows for one finished event (called by EventAction).
   void writeRows(const std::vector<HitRow>& rows);
+
+  // Called by TrackingAction at the end of every track (counters only).
+  void countTrack(const G4Track* track);
 
   // Livetime represented by nPrimaries generated muons, in days (exposed for
   // reuse/testing). See the implementation comment for the approximation.
@@ -57,6 +74,14 @@ class RunAction : public G4UserRunAction {
   std::uint64_t seed_;
   gzFile gz_ = nullptr;
   long long nRows_ = 0;
+  RunSettings settings_;
+  std::chrono::steady_clock::time_point t0_;
+  double wallSeconds_ = 0.0;
+  long long nStepsPrimary_ = 0;   // steps taken by primary muons (track 1)
+  long long nStepsAll_ = 0;       // steps taken by every track
+  long long nSecondaries_ = 0;    // tracks created (parent != 0)
+  long long nAbsorbed_ = 0;       // primaries whose track ended inside the block
+  std::map<int, long long> secondariesByPdg_;
 };
 
 }  // namespace vega4d

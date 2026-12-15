@@ -25,6 +25,8 @@
 #include "G4UImanager.hh"
 #include "G4VModularPhysicsList.hh"
 #include "QGSP_BERT.hh"
+#include "G4SystemOfUnits.hh"
+#include "G4VPhysicsConstructor.hh"
 #include "Randomize.hh"
 
 #include "ActionInitialization.hh"
@@ -42,6 +44,9 @@ struct CliArgs {
   bool seedSet = false;
   std::string generator = "gaisser_plane";
   std::string physics = "FTFP_BERT";
+  // Production cut (range) for gamma, e-, e+ and proton in the whole world.
+  // 0.7 mm is the Geant4 default; stated explicitly so it is never implicit.
+  double cutMm = 0.7;
 };
 
 void printUsage(std::ostream& os) {
@@ -49,6 +54,7 @@ void printUsage(std::ostream& os) {
         "--seed S\n"
         "                  [--generator gaisser_plane|mono4gev_vertical]\n"
         "                  [--physics FTFP_BERT|QGSP_BERT]\n"
+        "                  [--cut-mm 0.7]   production cut (range), all regions\n"
         "\n"
         "Batch Geant4 engine of the Vega-4D workbench. Writes the contract §6\n"
         "hits CSV (gzip) and its .meta.json sidecar.\n";
@@ -97,6 +103,10 @@ bool parseCli(int argc, char** argv, CliArgs& args) {
         if ((v = need(i, "--physics")) == nullptr) return false;
         args.physics = v;
         ++i;
+      } else if (a == "--cut-mm") {
+        if ((v = need(i, "--cut-mm")) == nullptr) return false;
+        args.cutMm = std::stod(v);
+        ++i;
       } else {
         std::cerr << "error: unknown argument '" << a << "'\n";
         return false;
@@ -114,6 +124,10 @@ bool parseCli(int argc, char** argv, CliArgs& args) {
   }
   if (args.nmuons <= 0 || args.nmuons > INT_MAX) {
     std::cerr << "error: --nmuons must be in [1, " << INT_MAX << "]\n";
+    return false;
+  }
+  if (!(args.cutMm > 0.0) || args.cutMm > 100.0) {
+    std::cerr << "error: --cut-mm must be in (0, 100]\n";
     return false;
   }
   if (args.physics != "FTFP_BERT" && args.physics != "QGSP_BERT") {
@@ -177,10 +191,33 @@ int main(int argc, char** argv) {
     physicsList = new FTFP_BERT(0);  // default
   }
   physicsList->SetVerboseLevel(0);
+  // One production cut for every particle type in the default (only) region.
+  // No G4UserLimits, no step limiter, no stacking or stepping action and no
+  // tracking cut exist in this application: every track is followed until
+  // Geant4 itself stops it.
+  physicsList->SetDefaultCutValue(args.cutMm * mm);
   runManager->SetUserInitialization(physicsList);
 
+  // The constructors actually registered in the list (not what we assume).
+  vega4d::RunSettings settings;
+  settings.sceneId = scene.meta.scene_id;
+  settings.physicsList = args.physics;
+  settings.cutMm = args.cutMm;
+  settings.blockHalfMm = scene.world.block_half_mm;
+  for (G4int i = 0;; ++i) {
+    const G4VPhysicsConstructor* pc = physicsList->GetPhysics(i);
+    if (pc == nullptr) break;
+    const std::string name = pc->GetPhysicsName();
+    settings.physicsConstructors += (i ? "," : "") + name;
+    if (pc->GetPhysicsType() == 2 /* bElectromagnetic */) settings.emConstructor = name;
+  }
+  std::cout << "vega4d_sim: physics constructors: " << settings.physicsConstructors
+            << "\nvega4d_sim: EM constructor: " << settings.emConstructor
+            << "; production cut " << args.cutMm << " mm (all particles, whole world)"
+            << std::endl;
+
   runManager->SetUserInitialization(new vega4d::ActionInitialization(
-      mode, args.seed, args.out, args.generator));
+      mode, args.seed, args.out, args.generator, settings));
 
   // Batch mode: silence the remaining chatter and run.
   G4UImanager* ui = G4UImanager::GetUIpointer();
@@ -190,6 +227,7 @@ int main(int argc, char** argv) {
   ui->ApplyCommand("/tracking/verbose 0");
 
   runManager->Initialize();
+  physicsList->DumpCutValuesTable();  // Geant4 prints the per-material cuts at run start
   runManager->BeamOn(static_cast<G4int>(args.nmuons));
 
   delete runManager;  // closes down geometry/physics cleanly
