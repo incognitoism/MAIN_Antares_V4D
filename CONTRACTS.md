@@ -68,8 +68,9 @@ Rules:
 
 `generator.type`:
 - `gaisser_plane` (default, both engines): energy from the Gaisser 1990 sea-level parameterization with the Guan et al. 2015 low-energy modification, E ∈ [0.2, 500] GeV; zenith from the cosθ-weighted flux, θ ∈ [0°, 70°]; azimuth uniform; charge ratio μ⁺/μ⁻ = 1.27; position uniform on the source plane; direction downward.
-- `ecomug` (Geant4 app, optional): vendored EcoMug header if available.
 - `mono4gev_vertical`: paper-1 compatibility mode.
+
+These two are the only generators. `gaisser_plane` is the only cosmic generator in either engine; a targeted variant (`gaisser_targeted`, execution plan WP1.2) is not started and is reserved for schema 0.2.0.
 
 Livetime bookkeeping: run metadata records `n_primaries` and `equivalent_livetime_days` computed via `physics/flux.py` (integrated flux ≈ 1 muon·cm⁻²·min⁻¹ on a horizontal surface; document the acceptance approximation used).
 

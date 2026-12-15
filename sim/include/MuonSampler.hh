@@ -26,6 +26,10 @@
 //   * Azimuth uniform in [0, 2 pi); charge ratio N(mu+)/N(mu-) = 1.27
 //     (contract §5); start position uniform on the source plane z = +2500 mm,
 //     |x|,|y| <= 1200 mm; directions strictly downward (uz < 0).
+//   * gaisser_plane is the ONLY cosmic generator (CONTRACTS.md §5). There is no
+//     EcoMug or CRY back end. gaisser_targeted (execution plan WP1.2: sample
+//     only primaries aimed at the block, with the acceptance weight recorded)
+//     is not started.
 //   * mono4gev_vertical: paper-1 compatibility — kinetic energy fixed at
 //     4 GeV, direction (0,0,-1), position uniform on the source plane, same
 //     charge ratio.

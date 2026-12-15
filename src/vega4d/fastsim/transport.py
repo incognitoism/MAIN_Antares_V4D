@@ -235,7 +235,7 @@ def sample_primaries(
     else:
         raise ValueError(
             f"unknown generator {generator!r}; expected 'gaisser_plane' or "
-            "'mono4gev_vertical' ('ecomug' is Geant4-only, see sim/)"
+            "'mono4gev_vertical'"
         )
     pos = np.empty((n, 3))
     pos[:, 0] = rng.uniform(-source_half_mm, source_half_mm, n)
