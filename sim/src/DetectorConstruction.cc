@@ -8,6 +8,7 @@
 
 #include "G4Box.hh"
 #include "G4Ellipsoid.hh"
+#include "G4IntersectionSolid.hh"
 #include "G4LogicalVolume.hh"
 #include "G4PVPlacement.hh"
 #include "G4PhysicalConstants.hh"
@@ -192,6 +193,25 @@ G4LogicalVolume* DetectorConstruction::buildDefectLV(const Defect& d,
     solid = new G4SubtractionSolid(base + "_s" + std::to_string(nSub), solid,
                                    sub, toBlock.inverse() * otherToBlock);
     ++nSub;
+  }
+
+  // --- clip to the block (contract §3: the block face bounds every prim) ------
+  // The scene generator lets growing cracks/delaminations run past a face; the
+  // Python engines see nothing outside the block, so mirror that here instead
+  // of placing a daughter that protrudes from its mother. Inset by kCarveEpsMm
+  // to avoid surfaces coincident with the block's own faces.
+  {
+    const double H = scene_.world.block_half_mm;
+    bool protrudes = false;
+    for (int i = 0; i < 3; ++i)
+      if (std::fabs(d.center_mm[i]) + aabb[i] > H - kCarveEpsMm) protrudes = true;
+    if (protrudes) {
+      const double hc = (H - kCarveEpsMm) * mm;
+      auto* clipBox = new G4Box(base + "_clipBox", hc, hc, hc);
+      // Block frame -> defect local frame: p_local = R^-1 (p_block - center).
+      solid = new G4IntersectionSolid(base + "_clip", solid, clipBox,
+                                      G4Transform3D(rotInv, rotInv * (-center)));
+    }
   }
 
   return new G4LogicalVolume(solid, Materials::get(d.material), base + "_LV");

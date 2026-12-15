@@ -26,13 +26,15 @@ vega4d-genscenes ──► submit_campaign.py ──► S3 scenes/ ─┐
 
 ## 1. IAM (once)
 
-`aws/iam_policy_min.json` is the union of everything needed; split by
-principal:
+`aws/iam_policy_min.json` is the union of everything needed, with the
+placeholders `__BUCKET__` / `__REGION__` / `__ACCOUNT__` (IAM rejects the raw
+file — substitute first; `scripts/aws_batch_setup.sh` does this for the job
+role). Split by principal:
 
 | statements                          | attach to                                            |
 |-------------------------------------|------------------------------------------------------|
 | `S3CampaignBucket*`                 | submitting user **and** the Batch **job role**       |
-| `BatchSubmitAndInspect`             | submitting user                                      |
+| `BatchSubmitAndInspect`, `PassJobRoleToBatch` | submitting user (never the account root)   |
 | `EcrAuthToken`, `EcrPullVega4d`     | compute-environment **instance role** (`ecsInstanceRole`) |
 | `LogsWrite`                         | instance role                                        |
 | `LogsRead`                          | submitting user (optional, to tail logs)             |
@@ -41,26 +43,32 @@ Create the job role (containers assume it via ECS task role) and put its ARN
 in `aws_config.yaml` → `batch.job_role_arn`:
 
 ```bash
+# scripts/aws_batch_setup.sh does all of this; by hand:
+ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+sed -e "s/__BUCKET__/vega4d-campaigns/g" -e "s/__REGION__/us-east-1/g" -e "s/__ACCOUNT__/$ACCOUNT/g" \
+    aws/iam_policy_min.json > /tmp/vega4d-policy.json
+aws accessanalyzer validate-policy --policy-type IDENTITY_POLICY --policy-document file:///tmp/vega4d-policy.json
 aws iam create-role --role-name vega4d-batch-job-role \
   --assume-role-policy-document '{"Version":"2012-10-17","Statement":[{"Effect":"Allow",
     "Principal":{"Service":"ecs-tasks.amazonaws.com"},"Action":"sts:AssumeRole"}]}'
 aws iam put-role-policy --role-name vega4d-batch-job-role \
-  --policy-name vega4d-s3 --policy-document file://aws/iam_policy_min.json
-# (for the job role, trimming to the two S3 statements is cleaner)
+  --policy-name vega4d-s3 --policy-document file:///tmp/vega4d-policy.json
+# (for the job role, trim to the two S3 statements — the script does)
 ```
 
 ## 2. Compute environment + queue (once)
 
-Spot with the `optimal` instance mix is the paper-1 baseline and the cheapest
-sane default. 1-vCPU/2-GB children pack densely onto whatever spot capacity is
-cheapest:
+Spot **Graviton (arm64)** — it must match the image architecture that
+`scripts/aws_bootstrap.sh` builds, or every child dies with "exec format
+error"; `scripts/aws_batch_setup.sh` creates all of this for you. 1-vCPU/2-GB
+children pack densely onto whatever spot capacity is cheapest:
 
 ```bash
 aws batch create-compute-environment \
   --compute-environment-name vega4d-spot-ce \
   --type MANAGED \
   --compute-resources type=SPOT,allocationStrategy=SPOT_PRICE_CAPACITY_OPTIMIZED,\
-minvCpus=0,maxvCpus=256,desiredvCpus=0,instanceTypes=optimal,\
+minvCpus=0,maxvCpus=256,desiredvCpus=0,instanceTypes=c7g,m7g,c6g,m6g,\
 subnets=subnet-XXXX,securityGroupIds=sg-XXXX,\
 instanceRole=arn:aws:iam::YOUR_ACCOUNT_ID:instance-profile/ecsInstanceRole \
   --service-role arn:aws:iam::YOUR_ACCOUNT_ID:role/aws-service-role/batch.amazonaws.com/AWSServiceRoleForBatch

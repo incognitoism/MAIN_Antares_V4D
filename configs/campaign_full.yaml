@@ -1,0 +1,25 @@
+# FULL PAPER CAMPAIGN — vega4d_full_v1
+# 300 trajectories x 12 steps x 4 windows x 20,000 muons = 288 M primaries.
+# 50 trajectories per degradation kind; 'healthy' = negative controls for
+# false-alarm calibration. Scenes+GT generate locally in ~4 min; muon
+# transport runs on AWS Batch (see docs/CAMPAIGN_RUNBOOK.md).
+schema_version: "0.1.0"
+campaign:
+  name: vega4d_full_v1
+  seed: 42600907
+  n_trajectories: 300
+  steps_per_trajectory: 12
+  t_span_days: 3650
+  degradation_kinds: [corrosion, delamination, crack, moisture, honeycomb_static, healthy]
+windows:
+  per_step: 4
+  muons_per_window: 20000
+generator:
+  type: gaisser_plane
+  e_min_gev: 0.2
+  e_max_gev: 500.0
+  zenith_max_deg: 70.0
+paths:
+  scenes: data_full/scenes
+  hits: data_full/hits
+  datasets: data_full/datasets

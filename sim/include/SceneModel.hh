@@ -104,7 +104,8 @@ Scene loadScene(const std::string& path);
 //    kSceneTolMm), 0 <= r_steel_mm <= r_rust_mm, bar footprint inside block;
 //  - bar ids unique; no two bar footprints overlap;
 //  - per defect: shape/type/material from the contract enums, half_mm > 0,
-//    block-frame AABB inside the block; defect ids unique.
+//    block-frame AABB intersects the block interior (protrusion beyond a face
+//    is clipped by the detector construction); defect ids unique.
 void validateScene(const Scene& scene);
 
 // Contract §2 material names.

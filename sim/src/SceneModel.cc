@@ -327,10 +327,14 @@ void validateScene(const Scene& s) {
       err(who + ": unknown material '" + d.material + "'");
     for (int i = 0; i < 3; ++i)
       if (!(d.half_mm[i] > 0.0)) err(who + ": half_mm must be > 0");
+    // A defect may protrude beyond a block face: the Python engines clip it
+    // implicitly (nothing outside the block is material) and the Geant4 app
+    // clips the solid with the block (DetectorConstruction::buildDefectLV).
+    // It must, however, reach into the block interior.
     const auto a = d.aabbHalfMm();
     for (int i = 0; i < 3; ++i)
-      if (std::fabs(d.center_mm[i]) + a[i] > H + tol)
-        err(who + ": bounding box extends outside the block (axis " +
+      if (std::fabs(d.center_mm[i]) - a[i] >= H - tol)
+        err(who + ": lies entirely outside the block (axis " +
             std::to_string(i) + ")");
   }
 }

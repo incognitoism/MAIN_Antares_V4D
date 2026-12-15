@@ -13,7 +13,13 @@ Downloads (sync-style: size-based skip) everything under
   ``equivalent_livetime_days`` (number >= 0), ``schema_version``
   (warns if != 0.1.0).
 
-Exit codes: 0 = all good, 2 = integrity problems found.
+Completeness: with ``--tasks`` (local ``tasks-*.json`` or ``s3://...``; auto-
+discovered under ``s3://<bucket>/<campaigns_prefix>/<campaign>/`` when
+downloading) every expected ``(scene, window)`` pair must be present with
+``n_primaries == nmuons``; the missing/short tasks are written to
+``<dest>/missing_tasks.json`` (same task dicts as the submit manifest).
+
+Exit codes: 0 = all good, 2 = integrity/completeness problems found.
 
 Examples:
     python aws/fetch_results.py --config aws/aws_config.yaml
@@ -107,7 +113,60 @@ def check_meta(path: Path, problems: list[str], warnings: list[str]) -> dict | N
     return meta if ok else None
 
 
-def verify(dest: Path) -> int:
+def load_tasks(spec: str, cfg: dict | None) -> list[dict]:
+    """Load the ``tasks`` list of a tasks-*.json written by submit_campaign.py (local or s3://)."""
+    if spec.startswith("s3://"):
+        import boto3  # lazy
+        from urllib.parse import urlparse
+        u = urlparse(spec)
+        s3 = boto3.session.Session(region_name=(cfg or {}).get("region")).client("s3")
+        doc = json.loads(s3.get_object(Bucket=u.netloc, Key=u.path.lstrip("/"))["Body"].read())
+    else:
+        doc = json.loads(Path(spec).read_text())
+    tasks = doc.get("tasks") if isinstance(doc, dict) else None
+    if not isinstance(tasks, list):
+        raise SystemExit(f"{spec}: not a submit_campaign task manifest (no 'tasks' list)")
+    return tasks
+
+
+def latest_tasks_s3(cfg: dict, campaign: str) -> str | None:
+    """Newest ``<campaigns_prefix>/<campaign>/tasks-*.json`` in the bucket, or None."""
+    import boto3  # lazy
+    bucket = cfg["s3"]["bucket"]
+    prefix = f'{cfg["s3"].get("campaigns_prefix", "campaigns").strip("/")}/{campaign}/tasks-'
+    s3 = boto3.session.Session(region_name=cfg["region"]).client("s3")
+    newest = None
+    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix):
+        for obj in page.get("Contents", []):
+            if newest is None or obj["LastModified"] > newest["LastModified"]:
+                newest = obj
+    return f"s3://{bucket}/{newest['Key']}" if newest else None
+
+
+def check_completeness(dest: Path, tasks: list[dict], metas_ok: dict[str, dict],
+                       problems: list[str]) -> list[dict]:
+    """Every task needs its hits+meta pair with n_primaries == nmuons.
+
+    Missing/short tasks are returned and written to ``<dest>/missing_tasks.json``
+    so they can be re-submitted.
+    """
+    missing: list[dict] = []
+    for t in tasks:
+        stem = f"hits_{t['scene_id']}_w{int(t['window']):03d}"
+        meta = metas_ok.get(stem)
+        if meta is None or not (dest / f"{stem}.csv.gz").exists():
+            missing.append(t)
+        elif meta["n_primaries"] != int(t["nmuons"]):
+            problems.append(f"{stem}: n_primaries {meta['n_primaries']} != task nmuons {t['nmuons']}")
+            missing.append(t)
+    if missing:
+        problems.append(f"{len(missing)} of {len(tasks)} expected (scene, window) results missing/short")
+        (dest / "missing_tasks.json").write_text(
+            json.dumps({"n_missing": len(missing), "tasks": missing}, indent=1))
+    return missing
+
+
+def verify(dest: Path, tasks: list[dict] | None = None) -> int:
     problems: list[str] = []
     warnings: list[str] = []
 
@@ -120,6 +179,7 @@ def verify(dest: Path) -> int:
     livetime_total = 0.0
     engines: Counter[str] = Counter()
     scenes: set[str] = set()
+    metas_ok: dict[str, dict] = {}
 
     for h in hits:
         m = HITS_RE.match(h.name)
@@ -147,6 +207,7 @@ def verify(dest: Path) -> int:
             continue
         meta = check_meta(sidecar, problems, warnings)
         if meta:
+            metas_ok[stem] = meta
             n_primaries_total += meta["n_primaries"]
             livetime_total += float(meta["equivalent_livetime_days"])
             engines[meta["engine"]] += 1
@@ -155,6 +216,10 @@ def verify(dest: Path) -> int:
         if m.name[: -len(".meta.json")] not in hit_stems:
             problems.append(f"{m.name}: orphan sidecar (no matching .csv.gz)")
 
+    missing: list[dict] = []
+    if tasks is not None:
+        missing = check_completeness(dest, tasks, metas_ok, problems)
+
     print(f"\nintegrity summary for {dest}")
     print(f"  hits files        : {len(hits)}")
     print(f"  meta sidecars     : {len(meta_names)}")
@@ -162,6 +227,9 @@ def verify(dest: Path) -> int:
     print(f"  engines           : {dict(engines) or '-'}")
     print(f"  total n_primaries : {n_primaries_total:,}")
     print(f"  total livetime    : {livetime_total:.6g} days (per CONTRACTS.md §5)")
+    if tasks is not None:
+        print(f"  expected tasks    : {len(tasks)}  (missing/short: {len(missing)}"
+              + (f" -> {dest / 'missing_tasks.json'}" if missing else "") + ")")
     if warnings:
         print(f"  warnings ({len(warnings)}):")
         for w in warnings[:20]:
@@ -191,12 +259,18 @@ def main(argv: list[str] | None = None) -> int:
                         help="override the full S3 key prefix (else results_prefix/<campaign>/)")
     parser.add_argument("--no-download", action="store_true",
                         help="skip S3 entirely; verify an existing local directory")
+    parser.add_argument("--tasks", default=None,
+                        help="tasks-*.json from submit_campaign.py (local path or s3://) to check "
+                             "completeness against; default: newest one in the campaign's S3 prefix")
     args = parser.parse_args(argv)
 
     dest = Path(args.dest)
+    tasks: list[dict] | None = None
     if args.no_download:
         if not dest.is_dir():
             raise SystemExit(f"--no-download: directory not found: {dest}")
+        if args.tasks:
+            tasks = load_tasks(args.tasks, None)
     else:
         cfg = yaml.safe_load(Path(args.config).read_text())
         for key in ("region", "s3"):
@@ -206,8 +280,14 @@ def main(argv: list[str] | None = None) -> int:
         if not campaign and not args.prefix:
             raise SystemExit("need --campaign (or campaign.name in config, or --prefix)")
         download(cfg, campaign, dest, args.prefix)
+        tasks_spec = args.tasks or (latest_tasks_s3(cfg, campaign) if campaign else None)
+        if tasks_spec:
+            log(f"completeness check against {tasks_spec}")
+            tasks = load_tasks(tasks_spec, cfg)
+        else:
+            log("WARNING: no task manifest found — completeness not checked (pass --tasks)")
 
-    return verify(dest)
+    return verify(dest, tasks)
 
 
 if __name__ == "__main__":

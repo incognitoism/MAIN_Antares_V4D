@@ -88,7 +88,7 @@ Python ≥ 3.10; deps: numpy, scipy, h5py, pyyaml, pandas (+pytest).
 | symptom | cause / fix |
 |---|---|
 | crash at startup: `G4ENSDFSTATEDATA environment variable not set` (or any `G4…DATA`) | Dataset env vars missing. `source <prefix>/bin/geant4.sh`. If the dataset itself is absent, rebuild Geant4 with `-DGEANT4_INSTALL_DATA=ON` or download datasets to `<prefix>/share/**/data` and point the variable at them. In Docker the entrypoint sources the script for you. |
-| dataset downloads time out during the Geant4 build | cern.ch throttling / slow link: add `-DGEANT4_INSTALL_DATA_TIMEOUT=3000` (the Dockerfile already does) and rebuild; the data steps resume. |
+| dataset downloads time out during the Geant4 build | cern.ch throttling / slow link: for a native build add `-DGEANT4_INSTALL_DATA_TIMEOUT=3000` and rebuild; the Docker build instead fetches `docker/g4datasets.txt` with `wget -c` (resumable, MD5-verified) before compiling, so just re-run `docker build`. |
 | `find_package(Geant4)` fails configuring `sim/` | Pass `-DCMAKE_PREFIX_PATH=<geant4 install prefix>`; check the prefix contains `lib/cmake/Geant4*` or `lib/Geant4*`. |
 | link errors about `zlib`/`gzopen`, or `.csv.gz` outputs cannot be written | `zlib1g-dev` missing at build time (Geant4 and the app both use zlib for gzip output). Install it and re-run cmake from a clean build dir. |
 | `expat` errors configuring Geant4 | `libexpat1-dev` missing (required by Geant4 even with GDML OFF). |

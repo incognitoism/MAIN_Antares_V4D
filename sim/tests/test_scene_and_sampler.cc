@@ -171,10 +171,16 @@ void testSceneParsingAndValidation() {
   CHECK_THROWS(vega4d::parseScene(
       mutate("\"schema_version\": \"0.1.0\"", "\"schema_version\": \"9.9.0\""),
       "schema"));
-  // (g) defect protruding from the block
+  // (g) a defect MAY protrude from a block face (the detector clips it; the
+  //     Python engines see nothing outside the block anyway) ...
+  CHECK(!vega4d::parseScene(
+             mutate("\"center_mm\": [0.0, 0.0, 120.0]", "\"center_mm\": [0.0, 0.0, 495.0]"),
+             "protrude")
+             .defects.empty());
+  //     ... but it must reach the block interior.
   CHECK_THROWS(vega4d::parseScene(
-      mutate("\"center_mm\": [0.0, 0.0, 120.0]", "\"center_mm\": [0.0, 0.0, 495.0]"),
-      "protrude"));
+      mutate("\"center_mm\": [0.0, 0.0, 120.0]", "\"center_mm\": [0.0, 0.0, 2000.0]"),
+      "outside"));
   // (h) malformed JSON
   CHECK_THROWS(vega4d::parseScene("{\"schema_version\": ", "truncated"));
   // (i) missing file

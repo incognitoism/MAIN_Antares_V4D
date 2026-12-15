@@ -228,15 +228,35 @@ def subsample_points(subsample: int = 4) -> np.ndarray:
     return pts
 
 
-def voxelize(scene: Scene, subsample: int = 4) -> tuple[np.ndarray, np.ndarray]:
-    """Ground truth per contract §4.
+# Priority for presence-threshold labelling: defect classes outrank structural
+# steel so that a voxel containing a corroding/damaged bar flips to the defect
+# class (the monitoring signal), while sound bars stay "rebar". Concrete is the
+# fallback when nothing reaches the presence threshold.
+PRESENCE_PRIORITY = ("delamination", "corrosion", "crack", "shear",
+                     "honeycomb", "moisture", "rebar")
+PRESENCE_THRESHOLD = 0.05  # fraction of sub-points (>= 4/64 at subsample=4)
+
+
+def voxelize(
+    scene: Scene,
+    subsample: int = 4,
+    presence_threshold: float = PRESENCE_THRESHOLD,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Ground truth per contract §4 (presence-threshold rule, GT-v2).
 
     Each 50 mm voxel is probed at ``subsample``³ sub-cell centers.
 
+    Labelling rule (matches paper-1 "geometric intersection" semantics):
+    a voxel is labelled with the highest-PRIORITY non-concrete class whose
+    sub-point fraction is >= ``presence_threshold``; if no non-concrete class
+    reaches the threshold the voxel is ``concrete``. A pure majority vote was
+    rejected because thin structures (15 mm bars ~7 % of a voxel, 18 mm
+    delamination layers ~36 % of one voxel slab) would otherwise never be
+    labelled at 50 mm voxel pitch.
+
     Returns
     -------
-    labels : uint8 [20,20,20] — majority class over the sub-points (ties
-        break toward the lowest class id).
+    labels : uint8 [20,20,20] — presence-threshold class per the rule above.
     frac_degraded : float32 [20,20,20] — fraction of sub-points whose class
         is NOT in {concrete, rebar} (i.e. not sound concrete or sound/partly
         corroded-core steel — the RUST annulus counts as degraded).
@@ -257,7 +277,15 @@ def voxelize(scene: Scene, subsample: int = 4) -> tuple[np.ndarray, np.ndarray]:
     counts = np.zeros((VOXEL_N, VOXEL_N, VOXEL_N, n_classes), dtype=np.int32)
     for c in range(n_classes):
         counts[..., c] = (cls_vox == c).sum(axis=-1)
-    labels = counts.argmax(axis=-1).astype(np.uint8)
+
+    frac = counts.astype(np.float64) / float(s**3)
+    labels = np.full((VOXEL_N, VOXEL_N, VOXEL_N), CLASS_IDS["concrete"],
+                     dtype=np.uint8)
+    # Walk priority from lowest to highest so higher-priority classes
+    # overwrite lower-priority ones.
+    for name in reversed(PRESENCE_PRIORITY):
+        cid = CLASS_IDS[name]
+        labels[frac[..., cid] >= presence_threshold] = cid
 
     sound = (cls_vox == CLASS_IDS["concrete"]) | (cls_vox == CLASS_IDS["rebar"])
     frac_degraded = (1.0 - sound.mean(axis=-1)).astype(np.float32)

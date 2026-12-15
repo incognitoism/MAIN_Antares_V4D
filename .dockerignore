@@ -1,0 +1,17 @@
+# Keep the Docker build context small: source only, no data/artifacts.
+.git
+.github
+data/
+data2/
+data_full/
+.venv/
+**/__pycache__/
+.pytest_cache/
+sim/build-tests/
+*.h5
+*.csv.gz
+*.npz
+docs/
+aws/
+.dockerignore
+.gitignore

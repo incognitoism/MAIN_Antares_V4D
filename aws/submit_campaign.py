@@ -2,8 +2,8 @@
 """Submit a Vega-4D Geant4 simulation campaign to AWS Batch.
 
 Reads the scene manifest written by ``vega4d-genscenes``
-(``campaign_manifest.json``: entries carrying ``scene_id`` + scene path) and
-``aws/aws_config.yaml``, then:
+(``campaign_manifest.json``: ``trajectories[].scenes[]`` entries carrying
+``scene_id`` + ``scene_file``) and ``aws/aws_config.yaml``, then:
 
 1. uploads ("syncs", size-based skip) every scene JSON to
    ``s3://<bucket>/<scenes_prefix>/<campaign>/<scene_id>.json``;
@@ -86,13 +86,17 @@ def load_config(path: Path) -> dict:
     return cfg
 
 
-def load_manifest(path: Path, *, allow_missing_scene_files: bool) -> list[tuple[str, Path]]:
+def load_manifest(path: Path, *, allow_missing_scene_files: bool,
+                  limit_trajectories: int | None = None) -> list[tuple[str, Path]]:
     """Return [(scene_id, local_scene_path), ...] from campaign_manifest.json.
 
-    Tolerant to reasonable manifest shapes: a top-level list, or a dict with a
-    'scenes' / 'entries' list; each entry a dict with 'scene_id' (or 'id') and
-    a scene path under 'scene' / 'scene_path' / 'path' / 'scene_json' / 'file',
-    or a bare path string. Relative paths resolve against the manifest's
+    Primary shape is what ``vega4d-genscenes`` / ``scripts/genscenes_chunked.py``
+    write: ``{"trajectories": [{"scenes": [{"scene_id", "scene_file", ...}]}]}``
+    (``limit_trajectories`` keeps only the first N trajectories — pilot slices).
+    Also tolerated: a top-level list, or a dict with a 'scenes' / 'entries'
+    list; each entry a dict with 'scene_id' (or 'id') and a scene path under
+    'scene_file' / 'scene' / 'scene_path' / 'path' / 'scene_json' / 'file', or
+    a bare path string. Relative paths resolve against the manifest's
     directory first, then the CWD.
     """
     if not path.is_file():
@@ -101,15 +105,28 @@ def load_manifest(path: Path, *, allow_missing_scene_files: bool) -> list[tuple[
 
     if isinstance(data, list):
         entries = data
+    elif isinstance(data, dict) and isinstance(data.get("trajectories"), list):
+        # Layout written by vega4d-genscenes / scripts/genscenes_chunked.py:
+        # trajectories[].scenes[] with 'scene_file' relative to the manifest dir.
+        trajs = data["trajectories"]
+        if limit_trajectories is not None:
+            if limit_trajectories < 1:
+                raise SystemExit("--limit-trajectories must be >= 1")
+            trajs = trajs[:limit_trajectories]
+        entries = [s for t in trajs for s in (t.get("scenes") or [])]
     elif isinstance(data, dict):
+        if limit_trajectories is not None:
+            raise SystemExit(f"{path}: --limit-trajectories needs the vega4d-genscenes "
+                             "'trajectories' manifest layout")
         for key in ("scenes", "entries", "manifest", "items"):
             if isinstance(data.get(key), list):
                 entries = data[key]
                 break
         else:
             raise SystemExit(
-                f"{path}: could not find a scene list "
-                "(expected top-level list or a 'scenes'/'entries' key)"
+                f"{path}: could not find a scene list (expected a 'trajectories' list "
+                "as written by vega4d-genscenes, a top-level list, or a "
+                "'scenes'/'entries' key)"
             )
     else:
         raise SystemExit(f"{path}: unexpected JSON type {type(data).__name__}")
@@ -121,8 +138,8 @@ def load_manifest(path: Path, *, allow_missing_scene_files: bool) -> list[tuple[
             raw, scene_id = entry, Path(entry).stem
         elif isinstance(entry, dict):
             scene_id = entry.get("scene_id") or entry.get("id")
-            raw = (entry.get("scene") or entry.get("scene_path") or entry.get("path")
-                   or entry.get("scene_json") or entry.get("file"))
+            raw = (entry.get("scene_file") or entry.get("scene") or entry.get("scene_path")
+                   or entry.get("path") or entry.get("scene_json") or entry.get("file"))
             if scene_id is None and raw is not None:
                 scene_id = Path(str(raw)).stem
             if raw is None and scene_id is not None:
@@ -220,8 +237,22 @@ def build_job_definition(cfg: dict, image: str, muons: int) -> dict:
             "seed": "1",
         },
         "containerProperties": container,
-        "retryStrategy": {"attempts": int(b.get("retries", 2))},
+        # Retry ONLY Spot reclamations (statusReason "Host EC2 (instance i-...)
+        # terminated"); any other failure exits immediately, so a code bug does
+        # not re-run 14,400 children `attempts` times. Pattern from the AWS Batch
+        # user guide ("Automated job retries").
+        "retryStrategy": {
+            "attempts": int(b.get("retries", 3)),
+            "evaluateOnExit": [
+                {"onStatusReason": "Host EC2*", "action": "RETRY"},
+                {"onReason": "*", "action": "EXIT"},
+            ],
+        },
+        # Per-attempt wall-clock cap: a hung child must not run until Spot
+        # reclaims the host. 2 h is ~8x a 20k-muon window at 25 muons/s/core.
+        "timeout": {"attemptDurationSeconds": int(b.get("timeout_seconds", 7200))},
         "platformCapabilities": ["EC2"],
+        "propagateTags": True,
         "tags": {"project": "vega4d"},
     }
 
@@ -283,6 +314,31 @@ def sync_scenes(s3, bucket: str, plan: list[tuple[Path, str]]) -> None:
     log(f"scene sync: {uploaded} uploaded, {skipped} up-to-date (size match)")
 
 
+def preflight(session, cfg: dict, image: str, bucket: str) -> None:
+    """Fail BEFORE any mutation if config, account and region disagree.
+
+    Catches the classic split-brain: infrastructure created in the CLI's default
+    region while aws_config.yaml points elsewhere, or a job role / image that
+    belongs to another account.
+    """
+    account = session.client("sts").get_caller_identity()["Account"]
+    for what, val in (("ecr_image", image),
+                      ("batch.job_role_arn", cfg["batch"].get("job_role_arn", ""))):
+        if val and account not in str(val):
+            raise SystemExit(f"preflight: {what} '{val}' does not belong to account {account}")
+    queue = cfg["batch"]["job_queue"]
+    queues = session.client("batch").describe_job_queues(jobQueues=[queue])["jobQueues"]
+    if not queues or queues[0].get("state") != "ENABLED" or queues[0].get("status") != "VALID":
+        raise SystemExit(f"preflight: job queue '{queue}' is not ENABLED/VALID in region "
+                         f"{cfg['region']} — was it created in another region? "
+                         "(scripts/aws_batch_setup.sh reads the region from the same YAML)")
+    try:
+        session.client("s3").head_bucket(Bucket=bucket)
+    except Exception as exc:  # noqa: BLE001 — any failure here means: do not proceed
+        raise SystemExit(f"preflight: cannot access s3://{bucket}: {exc}")
+    log(f"preflight ok: account {account}, region {cfg['region']}, queue {queue}, bucket {bucket}")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -300,6 +356,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="override campaign.muons_per_window (N per window)")
     parser.add_argument("--seed", type=int, default=None,
                         help="override campaign.base_seed")
+    parser.add_argument("--limit-trajectories", type=int, default=None,
+                        help="use only the first N trajectories of the manifest "
+                             "(pilot slices; combine with --campaign)")
     parser.add_argument("--job-name", default=None,
                         help="Batch job name (default: vega4d-<campaign>-<utc timestamp>)")
     parser.add_argument("--no-sync", action="store_true",
@@ -321,7 +380,8 @@ def main(argv: list[str] | None = None) -> int:
     if windows < 1 or muons < 1:
         raise SystemExit("--windows and --muons must be >= 1")
 
-    scenes = load_manifest(Path(args.manifest), allow_missing_scene_files=args.dry_run)
+    scenes = load_manifest(Path(args.manifest), allow_missing_scene_files=args.dry_run,
+                           limit_trajectories=args.limit_trajectories)
 
     tasks = build_tasks(scenes, cfg, campaign, windows, muons, base_seed)
     manifest_bytes = tasks_manifest_bytes(campaign, tasks)
@@ -362,12 +422,15 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if "123456789012" in image or "123456789012" in str(cfg["batch"].get("job_role_arn", "")):
-        log("WARNING: config still contains the placeholder account id 123456789012")
+        raise SystemExit(f"{args.config}: still contains the placeholder account id 123456789012 "
+                         "in ecr_image / batch.job_role_arn — fill in the values printed by "
+                         "scripts/aws_batch_setup.sh and scripts/aws_bootstrap.sh first")
 
     import boto3  # deferred so --dry-run never needs it
     session = boto3.session.Session(region_name=cfg["region"])
     s3 = session.client("s3")
     batch = session.client("batch")
+    preflight(session, cfg, image, bucket)
 
     if args.no_sync:
         log("scene sync skipped (--no-sync)")

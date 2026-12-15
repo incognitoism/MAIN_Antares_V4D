@@ -13,7 +13,8 @@ Dockerfile copies `sim/`, `src/`, `configs/`, `schemas/`, `tests/`,
 `pyproject.toml`, `README.md`, `CONTRACTS.md`):
 
 ```bash
-docker build -f docker/Dockerfile -t vega4d:latest .
+bash scripts/fetch_g4data.sh      # once: ~2.5 GB of Geant4 datasets -> docker/g4data/ (resumable, MD5-checked)
+docker build --platform linux/arm64 -f docker/Dockerfile -t vega4d:latest .
 ```
 
 Be warned:
@@ -23,10 +24,11 @@ Be warned:
   runner. Subsequent builds reuse the cached Geant4 layer as long as
   `docker/Dockerfile`'s first stage is unchanged.
 - **Image size ~6–8 GB**, dominated by the Geant4 physics datasets
-  (`GEANT4_INSTALL_DATA=ON`). Make sure the Docker VM/daemon has ≥ 30 GB of
-  scratch disk for the build.
-- The build downloads the Geant4 source from CERN GitLab (GitHub mirror as
-  fallback) and the datasets from cern.ch — it needs network access.
+  (`docker/g4datasets.txt`; the tarballs live in `docker/g4data/`, fetched
+  on the host by `scripts/fetch_g4data.sh` — never committed). Make sure the
+  Docker VM/daemon has ≥ 30 GB of scratch disk.
+- The build downloads only the Geant4 source from CERN GitLab (GitHub mirror
+  as fallback); the datasets are copied from the build context.
 
 Build stages (`--target` works for each):
 

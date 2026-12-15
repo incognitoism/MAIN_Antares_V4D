@@ -4,6 +4,9 @@
 # real (non --dry-run) submission. See aws/README.md for the full walkthrough.
 schema_version: "0.1.0"
 
+# Every script (scripts/aws_batch_setup.sh, scripts/aws_bootstrap.sh,
+# aws/submit_campaign.py, aws/fetch_results.py) reads the region from HERE, so
+# bucket, compute environment, queue and image all land in the same place.
 region: us-east-1
 
 s3:
@@ -12,7 +15,9 @@ s3:
   results_prefix: results        # hits + meta    -> s3://<bucket>/results/<campaign>/
   campaigns_prefix: campaigns    # task manifests -> s3://<bucket>/campaigns/<campaign>/
 
-# Full ECR image URI (build + push instructions in docker/README.md).
+# Full ECR image URI printed by scripts/aws_bootstrap.sh. Use the immutable
+# arm64-<git sha> tag (not :latest) so every child of a campaign runs the same
+# build; the architecture must match the compute environment (Graviton/arm64).
 ecr_image: "123456789012.dkr.ecr.us-east-1.amazonaws.com/vega4d:latest"
 
 batch:
@@ -20,14 +25,16 @@ batch:
   job_definition: vega4d-sim      # registered (new revision) by submit_campaign.py
   vcpus: 1                        # per array child; paper-1 baseline used 1 vCPU
   memory_mib: 2048
-  retries: 2                      # re-run spot-interrupted / failed children
+  retries: 3                      # total attempts; ONLY Spot reclamations are retried
+                                  # (job definition evaluateOnExit), code bugs exit at once
+  timeout_seconds: 7200           # per-attempt cap; ~8x a 20k-muon window at 25 muons/s
   # Job role: lets the *container* read scenes and write results on S3
   # (attach the S3 statements from aws/iam_policy_min.json). Required for real runs.
   job_role_arn: "arn:aws:iam::123456789012:role/vega4d-batch-job-role"
   # execution_role_arn: ""        # only needed for Fargate compute environments
 
 campaign:
-  name: campaign_demo
+  name: vega4d_full_v1
   windows: 4                      # K windows per scene (exposure slices per time step)
   muons_per_window: 20000         # N primaries per window
   base_seed: 20260907             # per-task seed = base_seed + task_index (deterministic)

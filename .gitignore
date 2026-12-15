@@ -41,7 +41,9 @@ data/
 *.hdf5
 *.csv.gz
 
-# --- Docker build cache ---
+# --- Docker build cache / Geant4 dataset tarballs (fetch_g4data.sh) ---
+docker/g4data/*
+!docker/g4data/.gitkeep
 .buildx-cache/
 .docker-cache/
 

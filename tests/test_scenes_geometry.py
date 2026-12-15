@@ -128,13 +128,18 @@ def test_voxelize_rebar_count_hand_built():
     assert float(frac.max()) == 0.0
 
 
-def test_voxelize_nominal_cage_has_no_majority_rebar_voxel():
+def test_voxelize_nominal_cage_presence_rule():
+    """GT-v2 presence rule: nominal cage bars (r=15 mm) sit on voxel corners;
+    each corner voxel holds a quarter-disc ~7.07 % >= threshold 5 %
+    (4/64 sub-points = 6.25 %), so every bar labels its 4 adjacent voxel
+    columns: 49 bars x 4 columns x 20 layers = 3920 rebar voxels."""
     from vega4d.scenes import default_rebar_cage
 
     s = scene_with(default_rebar_cage())
     labels, frac = voxelize(s, subsample=4)
-    assert int((labels == CLASS_IDS["rebar"]).sum()) == 0
-    assert (labels == CLASS_IDS["concrete"]).all()
+    n_rebar = int((labels == CLASS_IDS["rebar"]).sum())
+    assert n_rebar == 49 * 4 * 20
+    assert (labels[labels != CLASS_IDS["rebar"]] == CLASS_IDS["concrete"]).all()
     assert float(frac.max()) == 0.0
 
 

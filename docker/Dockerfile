@@ -4,12 +4,13 @@
 #
 # Build (the build context MUST be the repository root):
 #
-#   docker build -f docker/Dockerfile -t vega4d:latest .
+#   bash scripts/fetch_g4data.sh      # once: datasets -> docker/g4data/ (~2.5 GB)
+#   docker build --platform linux/arm64 -f docker/Dockerfile -t vega4d:latest .
 #
-# WARNING: the `g4build` stage compiles Geant4 from source and downloads the
-# physics datasets (GEANT4_INSTALL_DATA=ON). Expect ~30-60 min on a modern
-# multi-core machine (hours on 2 cores) and a final image of ~6-8 GB
-# (datasets dominate). See docker/README.md.
+# WARNING: the `g4build` stage compiles Geant4 from source (~10-60 min
+# depending on cores); the physics datasets (list + MD5s in
+# docker/g4datasets.txt) are copied from docker/g4data/, NOT downloaded
+# during the build. Final image ~6-8 GB (datasets dominate). See docker/README.md.
 #
 # Expected repository layout (per CONTRACTS.md):
 #   pyproject.toml  README.md  CONTRACTS.md  src/  configs/  schemas/  tests/
@@ -52,14 +53,33 @@ RUN set -eux; \
     tar -xzf geant4-src.tar.gz -C source --strip-components=1; \
     rm -f geant4-src.tar.gz
 
-# GEANT4_INSTALL_DATA=ON downloads ~2 GB of datasets from cern.ch during the
-# build; GEANT4_INSTALL_DATA_TIMEOUT raises the per-dataset download timeout.
+# Physics datasets come from the build context (docker/g4data/, fetched on the
+# HOST by scripts/fetch_g4data.sh with resume + MD5 verification). Downloading
+# inside the build — via GEANT4_INSTALL_DATA=ON or wget — proved slow and flaky
+# (two aborted builds); copying makes the build reproducible and offline-able.
+# Each tarball is MD5-verified again here and extracted straight into the
+# install-time data directory that geant4.sh points the G4*DATA variables at.
+ARG G4DATADIR=/opt/geant4/share/Geant4/data
+COPY docker/g4datasets.txt /tmp/g4datasets.txt
+COPY docker/g4data/ /tmp/g4data/
+RUN set -eux; \
+    mkdir -p "${G4DATADIR}"; \
+    grep -v '^#' /tmp/g4datasets.txt | grep -v '^[[:space:]]*$' | \
+    while read -r file md5; do \
+        test -f "/tmp/g4data/${file}" || { \
+            echo "ERROR: docker/g4data/${file} missing — run 'bash scripts/fetch_g4data.sh' before docker build" >&2; exit 1; }; \
+        echo "${md5}  /tmp/g4data/${file}" | md5sum -c -; \
+        tar -xzf "/tmp/g4data/${file}" -C "${G4DATADIR}"; \
+    done; \
+    rm -rf /tmp/g4data; \
+    ls -1 "${G4DATADIR}"
+
 RUN set -eux; \
     cmake -S source -B build -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_PREFIX=/opt/geant4 \
-        -DGEANT4_INSTALL_DATA=ON \
-        -DGEANT4_INSTALL_DATA_TIMEOUT=3000 \
+        -DGEANT4_INSTALL_DATA=OFF \
+        -DGEANT4_INSTALL_DATADIR="${G4DATADIR}" \
         -DGEANT4_USE_GDML=OFF \
         -DGEANT4_BUILD_MULTITHREADED=ON \
         -DGEANT4_USE_QT=OFF \

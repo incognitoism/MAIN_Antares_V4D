@@ -60,7 +60,7 @@ Rules:
 ## 4. Ground truth (written by `vega4d.scenes` next to each scene)
 
 `{scene_id}_gt.npz`:
-- `labels`: uint8 [20,20,20] — majority class by 4³ subsampling of each voxel. Class map (8 classes): 0 concrete, 1 honeycomb, 2 shear, 3 corrosion (RUST or corrosion_void), 4 delamination, 5 rebar steel, 6 moisture/wet, 7 crack.
+- `labels`: uint8 [20,20,20] — **presence-threshold rule (GT-v2, 2026-09-07)**: probe each voxel at 4³ sub-points; label = highest-priority non-concrete class whose sub-point fraction ≥ 0.05, priority delamination > corrosion > crack > shear > honeycomb > moisture > rebar; else concrete. (Replaces the earlier majority vote, which at 50 mm pitch never labelled 15 mm bars or thin layers; defect classes outrank rebar so corroding-bar voxels flip class while sound bars stay rebar. Matches paper-1 "geometric intersection" semantics.) Class map (8 classes): 0 concrete, 1 honeycomb, 2 shear, 3 corrosion (RUST or corrosion_void), 4 delamination, 5 rebar steel, 6 moisture/wet, 7 crack. Note: physically sub-resolution features (e.g. a 0.05 mm rust annulus) legitimately remain unlabelled — early degradation lives in the parametric truth (scene JSON r_steel/r_rust) and `frac_degraded`, not in voxel labels.
 - `change_from_prev`: uint8 [20,20,20] — 1 where `labels` differs from the previous step of the same trajectory (zeros at step 0).
 - `frac_degraded`: float32 [20,20,20] — fraction of subsamples not in {concrete, steel}.
 

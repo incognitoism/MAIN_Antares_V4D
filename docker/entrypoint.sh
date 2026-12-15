@@ -34,11 +34,17 @@
 #
 #   help
 #       This text.
+#
+# Env: VEGA4D_S3UTIL overrides the S3 helper path (tests substitute a fake).
 # =============================================================================
 set -euo pipefail
+# Make `set -e` apply inside $(...) too (bash >= 4.4; the image has 5.x).
+shopt -s inherit_errexit 2>/dev/null || true
 
 log() { printf '[vega4d] %s\n' "$*" >&2; }
 die() { log "ERROR: $*"; exit 1; }
+
+S3UTIL="${VEGA4D_S3UTIL:-/usr/local/bin/vega4d-s3util}"
 
 usage() {
     cat <<'EOF'
@@ -89,12 +95,16 @@ run_window() {
         cmd+=(--generator "$generator")
     fi
     log "running: ${cmd[*]}"
-    "${cmd[@]}"
+    # The engine chatters on stdout, but this function's stdout is reserved for
+    # the produced path (callers capture it with $(...)): send the engine to
+    # stderr and fail loudly on a non-zero exit (errexit alone does not stop a
+    # command substitution).
+    "${cmd[@]}" 1>&2 || die "vega4d_sim failed (rc=$?)"
     [[ -f "$hits" ]] || die "engine did not produce ${hits}"
     meta="${hits%.csv.gz}.meta.json"
-    if [[ ! -f "$meta" ]]; then
-        log "WARNING: sidecar ${meta} missing (required by CONTRACTS.md §6)"
-    fi
+    # The sidecar is written last by the engine, so it is the completion marker
+    # (CONTRACTS.md §6): without it the hits file may be truncated.
+    [[ -f "$meta" ]] || die "engine did not produce the sidecar ${meta}"
     printf '%s\n' "$hits"
 }
 
@@ -152,7 +162,7 @@ run_s3_task() {
     wd="$(mktemp -d)"
     scene_file="${wd}/${scene_id}.json"
     log "fetching scene ${scene_s3}"
-    python3 /usr/local/bin/vega4d-s3util get "$scene_s3" "$scene_file"
+    "$S3UTIL" get "$scene_s3" "$scene_file"
 
     hits="$(run_window "$scene_file" "$wd" "$scene_id" "$window" "$nmuons" "$seed")"
     meta="${hits%.csv.gz}.meta.json"
@@ -160,10 +170,8 @@ run_s3_task() {
     out_s3="${out_s3%/}"
 
     log "uploading $(basename "$hits") -> ${out_s3}/"
-    python3 /usr/local/bin/vega4d-s3util put "$hits" "${out_s3}/hits_${scene_id}_${wtag}.csv.gz"
-    if [[ -f "$meta" ]]; then
-        python3 /usr/local/bin/vega4d-s3util put "$meta" "${out_s3}/hits_${scene_id}_${wtag}.meta.json"
-    fi
+    "$S3UTIL" put "$hits" "${out_s3}/hits_${scene_id}_${wtag}.csv.gz"
+    "$S3UTIL" put "$meta" "${out_s3}/hits_${scene_id}_${wtag}.meta.json"
     rm -rf "$wd"
     log "task done: scene=${scene_id} window=${window}"
 }
@@ -174,7 +182,7 @@ mode_batch() {
     index=$(( ${AWS_BATCH_JOB_ARRAY_INDEX:-${VEGA4D_TASK_INDEX:-0}} + ${VEGA4D_TASK_OFFSET:-0} ))
     wd="$(mktemp -d)"
     log "fetching task manifest ${VEGA4D_TASKS_S3} (task index ${index})"
-    python3 /usr/local/bin/vega4d-s3util get "$VEGA4D_TASKS_S3" "${wd}/tasks.json"
+    "$S3UTIL" get "$VEGA4D_TASKS_S3" "${wd}/tasks.json"
 
     task_line="$(python3 - "${wd}/tasks.json" "$index" <<'PYEOF'
 import json
