@@ -155,7 +155,7 @@ Owners are roles, not names: **P** physics/simulation, **T** theory, **M** ML/st
   Measure per material: secondaries per unit path per unit `ds/X₀`, species mix, energy
   spectrum at the lower planes, attenuation vs remaining grammage, and the Z-scaling exponent.
   Fit `secondaries.DEFAULTS` to those measurements; add a regression test pinning the fitted
-  yields; **update the module docstring from "placeholder" to "calibrated to Geant4 11.2.2
+  yields; **update the module docstring from "placeholder" to "calibrated to Geant4 11.3.2
   on YYYY-MM-DD, residuals X %". Done: Stream-2 channel means for the healthy cage agree
   between engines within the gold-tier statistical error.**
 - **1.5 Absorption closure.** Compare stopped fraction per block between engines; if the

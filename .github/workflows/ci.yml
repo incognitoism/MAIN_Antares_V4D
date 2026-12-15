@@ -56,7 +56,7 @@ jobs:
   # GitHub-hosted runners and its layers can exceed the 10 GB GitHub Actions
   # cache budget (later runs then rebuild instead of hitting cache). This job
   # therefore runs only on pushes to main, never pushes an image, and exists
-  # as a smoke check that sim/ still compiles against Geant4 11.2.2.
+  # as a smoke check that sim/ still compiles against Geant4 11.3.2.
   # For the full runtime image, prefer a scheduled (cron) workflow or a
   # self-hosted runner with a persistent Docker layer cache, then push to ECR
   # (docker/README.md + aws/README.md).

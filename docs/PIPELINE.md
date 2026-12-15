@@ -19,7 +19,7 @@ data/scenes/
         │  EITHER  vega4d-simulate --engine fastsim --scenes data/scenes --out data/hits
         │          (pure-Python Highland MCS + parameterized secondaries; seconds)
         │  OR      vega4d_sim --scene S.json --out H.csv.gz --nmuons N --seed S
-        │          (Geant4 11.2.2; via docker/entrypoint.sh locally or AWS Batch,
+        │          (Geant4 11.3.2; via docker/entrypoint.sh locally or AWS Batch,
         │           one run per window — docs/AWS.md)
         ▼
 data/hits/
