@@ -131,21 +131,40 @@ Per (scene, window): least-squares incoming line from planes 0–2 primary hits,
 
 - A **secondary track** is a non-primary particle that is **charged** (e±, μ±, π±, K±, p, ions) and whose kinetic energy at the plane is at least `secondary_ekin_min_mev`. The threshold is a config value (`features.secondary_ekin_min_mev`; default 1.0 MeV until the detector technology fixes it) and is recorded in the dataset attrs.
 - **Neutrinos never count**, in any channel.
-- **Photons do not count** until a conversion model exists: the γ-count channels of Stream 2 stay in the layout and are written as zero, and photons are excluded from Σedep, σxy, σt, the asymmetry, the edep ratio and the total secondary count.
+- **Photons do not count** by default (`photon_conversion_prob = 0`): the γ-count channels of Stream 2 stay in the layout and are written as zero, and photons are excluded from Σedep, σxy, σt, the asymmetry, the edep ratio and the total secondary count.
 - Neutral hadrons (n, K⁰, …) do not count.
 - The same rule applies to both engines' files, so Geant4 and fast-engine tensors are comparable channel by channel.
 
-Until the featurizer implements this (prompt A step 3), `vega4d-featurize` still counts every non-primary row, photons included.
+Implemented in `vega4d.features.voxelize.detected_secondaries` (2026-12-15). Config: `features.secondary_ekin_min_mev` (default 1.0; 0.5 and 2.0 are the systematics scan) and `features.photon_conversion_prob` (default 0; when > 0 a photon above the threshold counts with that probability, drawn from a hash of event, track and plane so the choice is reproducible). Both are CLI options of `vega4d-featurize` and are written to the dataset attrs; the QC dict of each window records how many rows were dropped as neutrino, photon, neutral or below threshold.
 
 ## 9. Dataset (HDF5, one file per trajectory)
 
-`traj_{id}.h5`: `features_s1 [T,W,9,20,20,20]`, `features_s2 [T,W,40,20,20,20]` (float32, gzip), `labels [T,20,20,20]`, `change [T,20,20,20]`, `frac [T,20,20,20]`; attrs: `schema_version`, seeds, config snapshot (JSON string), engine.
+`traj_{id}.h5`, **layout 2** (2026-12-15; attr `h5_layout_version = 2`; layout 1 files have no such attr and none of the metadata below). T = states of the trajectory that have hits, in time order; a file may hold a subset of the 12 states (`state/step_index` says which). W = windows per state.
+
+Tensors and labels:
+- `features_s1 [T,W,9,20,20,20]`, `features_s2 [T,W,40,20,20,20]` (float32, gzip).
+- `labels [T,20,20,20]`, `change [T,20,20,20]` (= `change_from_prev` of §4, relative to the previous state of the full trajectory), `frac [T,20,20,20]`.
+- Extended ground truth of §4a, each `[T,20,20,20]`, present when attr `has_gtx` is true: `change_since_t0`, `change_geometric`, `change_chemical`, `rust_frac`, `steel_loss_frac`, `dvol_frac`, `scat_density_per_cm`, `d_scat_density_per_cm`, `zeff`, `d_zeff`. "t0" is always state 0 of the trajectory, whether or not state 0 is in the file.
+
+Per window, group `window/`, each `[T,W]`:
+- `n_primaries` (thrown), `n_six_plane` (events with a primary hit on all six planes), `n_accepted` (of those, PoCA inside the block; equals the sum of Stream 1 channel 8), `n_secondary_detected` (rows passing the §8 rule), `n_absorbed` (primaries stopped, −1 if the engine did not report it), `seed` (as the sidecar gives it: the fast engine writes the campaign seed and seeds each window's stream from (seed, crc32(scene_id), window); the Geant4 runner writes the per-window seed itself), `livetime_days` (the sidecar's `equivalent_livetime_days`), `wall_seconds` (NaN if not reported), `nuisance_json` (JSON object of the nuisance parameters applied to the window; `{}` = none).
+
+Per state, group `state/`, each `[T]`: `t_days`, `step_index`, `scene_id`, `livetime_days` (sum over the state's windows).
+
+Per trajectory, attrs:
+- identity: `schema_version`, `h5_layout_version`, `trajectory_id`, `degradation_kind`, `trajectory_seed`, `scene_ids` (JSON), `exposure_class` (when the manifest has it);
+- kinetics: `kinetics` (JSON: `icorr_uA_cm2`, `L_max_mm`, `D_m2_s`, `t_init_days`, …, kind-dependent), `world_material`, `onset_days` (JSON), `onset_steps` (JSON), `t_onset_days` (NaN = none), `onset_step` (−1 = none) as in §4a;
+- run: `engine`, `generator`, `flux_window_per_cm2_min`, `thrown_per_day`, `site_normalisation`, and for Geant4 `geant4_version`, `physics_list`, `em_constructor`, `physics_constructors`, `production_cut_mm`, `threads`. Every window of a file must agree on these; a mix is refused;
+- detector response: `secondary_ekin_min_mev`, `photon_conversion_prob` (§8);
+- bookkeeping: `seeds` (JSON), `qc` (JSON, per window), `config` (JSON snapshot of the campaign config).
+
+`vega4d.features.dataset.read_trajectory_h5(path)` returns all of the metadata as plain Python.
 
 ## 10. CLIs (entry points in pyproject)
 
 - `vega4d-genscenes --config configs/campaign_demo.yaml --out data/scenes/`
 - `vega4d-simulate --engine fastsim --scenes data/scenes --out data/hits [--windows K --muons N]`
-- `vega4d-featurize --scenes data/scenes --hits data/hits --out data/datasets`
+- `vega4d-featurize --scenes data/scenes --hits data/hits --out data/datasets [--labels DIR] [--secondary-ekin-min-mev 1.0] [--photon-conversion-prob 0]`
 - Geant4 binary: `vega4d_sim --scene scene.json --out hits.csv.gz --nmuons N --seed S [--generator gaisser_plane]`
 
 ## 11. Quality bar

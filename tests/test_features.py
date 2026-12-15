@@ -148,23 +148,74 @@ class TestFeaturizeWindow:
         assert s1[6][w] == pytest.approx(1.0)
 
     def test_stream2_exact_values(self):
-        _, s2, _ = voxelize.featurize_window(_synthetic_hits())
+        # default detector response (contract section 8): photons do not count
+        _, s2, qc = voxelize.featurize_window(_synthetic_hits())
         v = (10, 10, 9)  # event 0's voxel
         base3, base4 = 6 * 3, 6 * 4
         assert s2[base3 + 0][v] == 1.0            # plane 3 e- count
-        assert s2[base3 + 1][v] == 1.0            # plane 3 gamma count
+        assert s2[base3 + 1][v] == 0.0            # plane 3 gamma count: not detected
         assert s2[base3 + 2][v] == 0.0            # plane 3 e+ count
-        assert s2[base3 + 3][v] == pytest.approx(12.0)  # plane 3 edep sum
-        assert s2[base3 + 4][v] == pytest.approx(10.0)  # sigma_xy (x: 10,30)
-        assert s2[base3 + 5][v] == pytest.approx(1.0)   # sigma_t (t: 30,32)
+        assert s2[base3 + 3][v] == pytest.approx(5.0)   # plane 3 edep sum, e- only
+        assert s2[base3 + 4][v] == 0.0            # single detected hit -> 0 spread
+        assert s2[base3 + 5][v] == 0.0
         assert s2[base4 + 2][v] == 1.0            # plane 4 e+ count
         assert s2[base4 + 3][v] == pytest.approx(2.0)
         assert s2[base4 + 4][v] == 0.0            # single hit -> 0 spread
         assert s2[37][v] == pytest.approx(-1.0)   # all secondaries below block
-        assert s2[38][v] == pytest.approx(14.0 / 0.12)
-        assert s2[39][v] == pytest.approx(3.0)
+        assert s2[38][v] == pytest.approx(7.0 / 0.12)
+        assert s2[39][v] == pytest.approx(2.0)
         # event 1 has no secondaries: its voxel stays zero in stream 2
         assert float(np.abs(s2[:, 8, 8, 10]).sum()) == 0.0
+        assert qc["n_secondary_rows"] == 3 and qc["n_secondary_detected"] == 2
+        assert qc["n_sec_photon"] == 1 and qc["n_sec_photon_detected"] == 0
+
+    def test_stream2_with_every_photon_converting(self):
+        _, s2, qc = voxelize.featurize_window(_synthetic_hits(), photon_conversion_prob=1.0)
+        v = (10, 10, 9)
+        base3 = 6 * 3
+        assert s2[base3 + 1][v] == 1.0            # plane 3 gamma count
+        assert s2[base3 + 3][v] == pytest.approx(12.0)  # plane 3 edep sum
+        assert s2[base3 + 4][v] == pytest.approx(10.0)  # sigma_xy (x: 10,30)
+        assert s2[base3 + 5][v] == pytest.approx(1.0)   # sigma_t (t: 30,32)
+        assert s2[38][v] == pytest.approx(14.0 / 0.12)
+        assert s2[39][v] == pytest.approx(3.0)
+        assert qc["n_sec_photon_detected"] == 1
+
+    def test_detector_response_rule(self):
+        df = _synthetic_hits()
+        extra = []
+        for pdg, ekin in ((12, 30.0), (-14, 30.0), (2112, 50.0), (2212, 40.0), (-211, 0.4),
+                          (1000020040, 8.0)):
+            r = _secondary_row(0, 5, pdg, 0.0, 0.0, 1.0, 34.0)
+            r["ekin_MeV"] = ekin
+            r["track_id"] = 10 + len(extra)
+            extra.append(r)
+        df = pd.concat([df, pd.DataFrame(extra)[HIT_COLUMNS]], ignore_index=True)
+        sec, c = voxelize.detected_secondaries(df)
+        # kept: e- (10 MeV), e+ (4 MeV), proton, alpha; dropped: photon, 2 neutrinos,
+        # neutron, the 0.4 MeV pion
+        assert sorted(sec["pdg"]) == [-11, 11, 2212, 1000020040]
+        assert c == {"n_secondary_rows": 9, "n_secondary_detected": 4, "n_sec_neutrino": 2,
+                     "n_sec_photon": 1, "n_sec_photon_detected": 0,
+                     "n_sec_neutral_other": 1, "n_sec_charged_below_threshold": 1}
+        # threshold scan: 0.5 MeV lets nothing more in here, 5 MeV drops the e+ (4 MeV)
+        assert voxelize.detected_secondaries(df, 0.3)[1]["n_secondary_detected"] == 5
+        assert voxelize.detected_secondaries(df, 5.0)[1]["n_secondary_detected"] == 3
+        # neutrinos never count, whatever the knobs
+        sec_all, _ = voxelize.detected_secondaries(df, 0.0, 1.0)
+        assert not set(sec_all["pdg"].abs()) & {12, 14, 16}
+        assert 2112 not in set(sec_all["pdg"])
+
+    def test_photon_conversion_draw_is_reproducible_and_near_p(self):
+        n = 20000
+        df = pd.DataFrame({
+            "event_id": np.arange(n), "plane_id": 3, "track_id": 2, "parent_id": 1, "pdg": 22,
+            "is_primary": 0, "x_mm": 0.0, "y_mm": 0.0, "z_mm": -600.0, "px_MeV": 0.0,
+            "py_MeV": 0.0, "pz_MeV": -5.0, "ekin_MeV": 5.0, "edep_MeV": 0.0, "t_ns": 1.0})
+        a, ca = voxelize.detected_secondaries(df, 1.0, 0.1)
+        b, _ = voxelize.detected_secondaries(df.sample(frac=1.0, random_state=1), 1.0, 0.1)
+        assert sorted(a["event_id"]) == sorted(b["event_id"])
+        assert abs(ca["n_sec_photon_detected"] / n - 0.1) < 0.01
 
 
 # -----------------------------------------------------------------------------
@@ -307,6 +358,14 @@ class TestDatasetEndToEnd:
             total = counts.sum()
             assert total > 0
             assert total == sum(v["n_accepted"] for v in qc.values())
+            # layout 2 (prompt A step 3): exposure and state metadata
+            assert h5.attrs["h5_layout_version"] == 2
+            assert h5.attrs["secondary_ekin_min_mev"] == 1.0
+            assert h5.attrs["photon_conversion_prob"] == 0.0
+            assert h5["window/n_primaries"].shape == (2, 1)
+            assert h5["window/seed"][0, 0] == 4242
+            assert h5["window/n_six_plane"][0, 0] == qc["traj_0001_t00_w000"]["n_fitted"]
+            assert list(h5["state/step_index"][:]) == [0, 1]
 
     def test_window_count_mismatch_raises(self, mini_campaign, tmp_path):
         _, scenes_dir, hits_dir, _ = mini_campaign
@@ -320,3 +379,99 @@ class TestDatasetEndToEnd:
         camp = dataset.discover_campaign(scenes_dir, broken)
         with pytest.raises(ValueError, match="inconsistent window counts"):
             dataset.build_trajectory_h5("traj_0001", camp["traj_0001"], tmp_path)
+
+
+# -----------------------------------------------------------------------------
+# layout 2: exposure, state and trajectory metadata (prompt A step 3)
+# -----------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def real_mini(tmp_path_factory):
+    """genscenes -> fast engine -> featurize on 2 trajectories x 3 states x 2 windows."""
+    import yaml
+    from vega4d.fastsim.cli import main as simulate
+    from vega4d.scenes.cli import main as genscenes
+
+    root = tmp_path_factory.mktemp("real_mini")
+    cfg = {"schema_version": "0.1.0",
+           "campaign": {"name": "m", "seed": 3, "n_trajectories": 2, "steps_per_trajectory": 3,
+                        "t_span_days": 3650, "degradation_kinds": ["corrosion", "healthy"]},
+           "windows": {"per_step": 2, "muons_per_window": 3000},
+           "features": {"secondary_ekin_min_mev": 2.0}}
+    (root / "c.yaml").write_text(yaml.safe_dump(cfg))
+    s, h, d = root / "scenes", root / "hits", root / "ds"
+    assert genscenes(["--config", str(root / "c.yaml"), "--out", str(s)]) == 0
+    assert simulate(["--scenes", str(s), "--out", str(h), "--config", str(root / "c.yaml")]) == 0
+    assert featurize_main(["--scenes", str(s), "--hits", str(h), "--out", str(d),
+                           "--config", str(root / "c.yaml")]) == 0
+    return root, s, h, d
+
+
+class TestLayout2Metadata:
+    def test_round_trip(self, real_mini):
+        root, s, h, d = real_mini
+        r = dataset.read_trajectory_h5(d / "traj_0001.h5")
+        a, w, st = r["attrs"], r["window"], r["state"]
+        man = json.loads((s / "campaign_manifest.json").read_text())["trajectories"][0]
+        assert a["degradation_kind"] == "corrosion" and a["trajectory_id"] == "traj_0001"
+        assert a["kinetics"] == man["kinetics"] and a["kinetics"]["icorr_uA_cm2"] > 0
+        assert a["world_material"] == "CONCRETE"
+        assert a["onset_days"] == man["onset_days"]
+        assert a["t_onset_days"] == man["t_onset_days"]
+        assert a["onset_step"] == (-1 if man["onset_step"] is None else man["onset_step"])
+        assert a["engine"] == "fastsim" and a["site_normalisation"] == 1.0
+        assert a["flux_window_per_cm2_min"] == pytest.approx(0.76826, rel=1e-4)
+        assert a["thrown_per_day"] == pytest.approx(6.372e7, rel=1e-3)
+        assert a["secondary_ekin_min_mev"] == 2.0     # from the config's features: block
+        assert a["has_gtx"] is True
+        assert st["t_days"].tolist() == [0.0, 1825.0, 3650.0]
+        assert st["step_index"].tolist() == [0, 1, 2]
+        assert st["scene_id"].tolist() == [f"traj_0001_t0{i}" for i in range(3)]
+        assert w["n_primaries"].tolist() == [[3000, 3000]] * 3
+        assert np.allclose(w["livetime_days"], 3000 / a["thrown_per_day"], rtol=1e-9)
+        assert st["livetime_days"] == pytest.approx(w["livetime_days"].sum(axis=1))
+        # the fast engine's sidecar seed is the campaign seed; its stream is
+        # (seed, crc32(scene_id), window), so state and window complete the key
+        assert set(w["seed"].ravel().tolist()) == {3}
+        assert all(n == {} for n in w["nuisance"].ravel())
+        assert (w["n_six_plane"] > 0).all() and (w["n_six_plane"] >= w["n_accepted"]).all()
+        with h5py.File(d / "traj_0001.h5") as f:
+            assert np.array_equal(f["features_s1"][:, :, 8].sum(axis=(2, 3, 4)), w["n_accepted"])
+            for k in dataset.GTX_DATASETS:
+                assert f[k].shape == (3, 20, 20, 20)
+            assert not f["change_since_t0"][0].any()
+        healthy = dataset.read_trajectory_h5(d / "traj_0002.h5")["attrs"]
+        assert np.isnan(healthy["t_onset_days"]) and healthy["onset_step"] == -1
+
+    def test_partial_trajectory_and_trajectories_without_hits(self, real_mini, tmp_path):
+        root, s, h, _ = real_mini
+        part = tmp_path / "hits"
+        part.mkdir()
+        for p in h.glob("hits_traj_0001_t0[02]_w*"):
+            (part / p.name).write_bytes(p.read_bytes())
+        paths = dataset.build_all(s, part, tmp_path / "ds")
+        assert [p.name for p in paths] == ["traj_0001.h5"]      # traj_0002 has no hits
+        r = dataset.read_trajectory_h5(paths[0])
+        assert r["state"]["step_index"].tolist() == [0, 2]
+        assert r["shapes"]["features_s1"][:2] == (2, 2)
+
+    def test_mixed_run_settings_are_refused(self, real_mini, tmp_path):
+        root, s, h, _ = real_mini
+        mixed = tmp_path / "hits"
+        mixed.mkdir()
+        for p in h.glob("hits_traj_0001_*"):
+            (mixed / p.name).write_bytes(p.read_bytes())
+        m = mixed / "hits_traj_0001_t01_w001.meta.json"
+        meta = json.loads(m.read_text())
+        meta["engine"] = "geant4"
+        m.write_text(json.dumps(meta))
+        with pytest.raises(ValueError, match="disagree on 'engine'"):
+            dataset.build_all(s, mixed, tmp_path / "ds")
+
+    def test_cli_response_override(self, real_mini, tmp_path):
+        root, s, h, _ = real_mini
+        assert featurize_main(["--scenes", str(s), "--hits", str(h), "--out", str(tmp_path),
+                               "--secondary-ekin-min-mev", "0.5",
+                               "--photon-conversion-prob", "0.25"]) == 0
+        a = dataset.read_trajectory_h5(tmp_path / "traj_0001.h5")["attrs"]
+        assert a["secondary_ekin_min_mev"] == 0.5 and a["photon_conversion_prob"] == 0.25

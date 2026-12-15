@@ -1,13 +1,19 @@
-"""Per-trajectory HDF5 dataset assembly (contract section 9).
+"""Per-trajectory HDF5 dataset assembly (contract section 9, layout 2).
 
-``traj_{id}.h5`` layout:
+``traj_{id}.h5`` (T = states that have hits, W = windows per state):
     features_s1  float32 [T, W, 9, 20, 20, 20]   (gzip)
     features_s2  float32 [T, W, 40, 20, 20, 20]  (gzip)
-    labels       uint8   [T, 20, 20, 20]
-    change       uint8   [T, 20, 20, 20]
-    frac         float32 [T, 20, 20, 20]
-attrs: schema_version, trajectory_id, engine, seeds (JSON string),
-config (JSON string snapshot of the campaign config), qc (JSON string).
+    labels, change (= change_from_prev), frac            [T, 20, 20, 20]
+    change_since_t0, change_geometric, change_chemical,
+    rust_frac, steel_loss_frac, dvol_frac, scat_density_per_cm,
+    d_scat_density_per_cm, zeff, d_zeff                  [T, 20, 20, 20]
+        (extended ground truth, contract section 4a; present when the
+        ``*_gtx.npz`` files are found, attr ``has_gtx``)
+    window/{n_primaries, n_six_plane, n_accepted, n_secondary_detected,
+            n_absorbed, seed, livetime_days, wall_seconds,
+            nuisance_json}                                       [T, W]
+    state/{t_days, step_index, scene_id, livetime_days}         [T]
+attrs: see ``TRAJECTORY_ATTRS`` and contract section 9.
 
 T x W ordering comes from the ``campaign_manifest.json`` written by
 ``vega4d-genscenes`` when available. The manifest format is treated leniently
@@ -29,9 +35,24 @@ import h5py
 import numpy as np
 
 from .. import SCHEMA_VERSION, VOXEL_N
-from .voxelize import S1_CHANNELS, S2_CHANNELS, featurize_window
+from .voxelize import DEFAULT_RESPONSE, S1_CHANNELS, S2_CHANNELS, featurize_window
 
-__all__ = ["StepFiles", "discover_campaign", "build_trajectory_h5", "build_all"]
+__all__ = ["StepFiles", "discover_campaign", "build_trajectory_h5", "build_all",
+           "read_trajectory_h5", "window_record", "H5_LAYOUT_VERSION", "RUN_KEYS",
+           "GTX_DATASETS"]
+
+#: Version of the h5 layout (independent of the hits/scene SCHEMA_VERSION).
+H5_LAYOUT_VERSION = 2
+
+#: Sidecar keys that describe the run, not the window. They must be the same
+#: for every window of a file and are stored once as attrs.
+RUN_KEYS = ("engine", "generator", "flux_window_per_cm2_min", "thrown_per_day",
+            "site_normalisation", "geant4_version", "physics_list", "em_constructor",
+            "physics_constructors", "production_cut_mm", "threads")
+
+GTX_DATASETS = ("change_since_t0", "change_geometric", "change_chemical", "rust_frac",
+                "steel_loss_frac", "dvol_frac", "scat_density_per_cm",
+                "d_scat_density_per_cm", "zeff", "d_zeff")
 
 _HITS_RE = re.compile(r"^hits_(?P<scene>.+)_w(?P<window>\d{3})\.csv(\.gz)?$")
 _SCENE_ID_RE = re.compile(r"^(?P<traj>.+)_t(?P<step>\d+)$")
@@ -46,6 +67,8 @@ class StepFiles:
     scene_id: str
     scene_path: Path | None = None
     gt_path: Path | None = None
+    gtx_path: Path | None = None
+    t_days: float | None = None
     windows: list[Path] = field(default_factory=list)
 
 
@@ -149,7 +172,43 @@ def _scenes_from_hit_names(hits_dir: Path) -> list[tuple[str, int, str]]:
     return list(seen.values())
 
 
-def discover_campaign(scenes_dir, hits_dir) -> dict[str, list[StepFiles]]:
+def _labels_dir(scenes_dir: Path, labels_dir) -> Path | None:
+    """Where the ``*_gtx.npz`` files live: ``labels_dir`` if given, else the
+    scenes directory itself, else a sibling ``labels_ext``."""
+    if labels_dir is not None:
+        return Path(labels_dir)
+    if any(scenes_dir.glob("*_gtx.npz")):
+        return scenes_dir
+    sib = scenes_dir.parent / "labels_ext"
+    return sib if sib.is_dir() else None
+
+
+def trajectory_metadata(scenes_dir, labels_dir=None) -> dict[str, dict]:
+    """{trajectory_id: {degradation_kind, seed, kinetics, onset_days, ...}} from
+    ``campaign_manifest.json`` overlaid with ``labels_manifest.json``."""
+    scenes_dir = Path(scenes_dir)
+    out: dict[str, dict] = {}
+    ldir = _labels_dir(scenes_dir, labels_dir)
+    for path in (scenes_dir / "campaign_manifest.json",
+                 ldir / "labels_manifest.json" if ldir else None):
+        if path is None or not path.exists():
+            continue
+        try:
+            trajs = json.loads(path.read_text()).get("trajectories", [])
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(trajs, list):
+            continue
+        for tr in trajs:
+            if isinstance(tr, dict) and tr.get("trajectory_id"):
+                rec = out.setdefault(str(tr["trajectory_id"]), {})
+                rec.update({k: v for k, v in tr.items()
+                            if k not in ("scenes", "steps", "scene_ids")
+                            and not k.startswith("n_changed")})
+    return out
+
+
+def discover_campaign(scenes_dir, hits_dir, labels_dir=None) -> dict[str, list[StepFiles]]:
     """Discover the campaign layout: {trajectory_id: [StepFiles by step]}.
 
     Order of authority: campaign_manifest.json > scene JSON meta blocks >
@@ -177,6 +236,7 @@ def discover_campaign(scenes_dir, hits_dir) -> dict[str, list[StepFiles]]:
             f"or {hits_dir} (hit filenames)"
         )
 
+    ldir = _labels_dir(scenes_dir, labels_dir)
     campaign: dict[str, list[StepFiles]] = {}
     for tid, step, sid in triples:
         sf = StepFiles(trajectory_id=tid, step_index=step, scene_id=sid)
@@ -184,6 +244,9 @@ def discover_campaign(scenes_dir, hits_dir) -> dict[str, list[StepFiles]]:
         sf.scene_path = sp if sp.exists() else None
         gt = scenes_dir / f"{sid}_gt.npz"
         sf.gt_path = gt if gt.exists() else None
+        if ldir is not None:
+            gtx = ldir / f"{sid}_gtx.npz"
+            sf.gtx_path = gtx if gtx.exists() else None
         wins = []
         for p in hits_dir.glob(f"hits_{sid}_w*.csv*"):
             m = _HITS_RE.match(p.name)
@@ -217,6 +280,17 @@ def _load_gt(sf: StepFiles) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         )
 
 
+def _step_t_days(sf: StepFiles) -> float:
+    if sf.t_days is not None:
+        return float(sf.t_days)
+    if sf.scene_path is not None:
+        try:
+            return float(json.loads(sf.scene_path.read_text())["meta"]["t_days"])
+        except (OSError, KeyError, ValueError):
+            pass
+    return float("nan")
+
+
 def _window_meta(hits_path: Path) -> dict:
     meta_path = hits_path.with_name(
         hits_path.name.replace(".csv.gz", ".meta.json").replace(".csv", ".meta.json")
@@ -230,54 +304,86 @@ def _window_meta(hits_path: Path) -> dict:
     return {}
 
 
-def build_trajectory_h5(
+def window_record(meta: dict, qc: dict, nuisance: dict | None = None) -> dict:
+    """Everything the dataset keeps about one window: the sidecar (exposure,
+    seed, run settings), the featurizer QC and the nuisances applied."""
+    stats = meta.get("stats", {}) if isinstance(meta.get("stats"), dict) else {}
+    rec = {
+        "n_primaries": int(meta.get("n_primaries", -1)),
+        "seed": int(meta["seed"]) if meta.get("seed") is not None else -1,
+        "livetime_days": float(meta.get("equivalent_livetime_days", float("nan"))),
+        "wall_seconds": float(meta.get("wall_seconds", stats.get("wall_seconds", float("nan")))),
+        "n_absorbed": int(meta.get("n_absorbed", stats.get("n_absorbed", -1))),
+        "n_six_plane": int(qc.get("n_fitted", 0)),
+        "n_accepted": int(qc.get("n_accepted", 0)),
+        "n_secondary_detected": int(qc.get("n_secondary_detected", 0)),
+        "nuisance": dict(nuisance or {}),
+        "qc": dict(qc),
+        "run": {k: meta[k] for k in RUN_KEYS if k in meta},
+    }
+    return rec
+
+
+def _run_settings(records: list[tuple[str, dict]]) -> dict:
+    """The run-level settings shared by every window; mixed values are refused."""
+    out: dict = {}
+    for key in RUN_KEYS:
+        vals = {json.dumps(r["run"].get(key), sort_keys=True) for _, r in records}
+        if len(vals) > 1:
+            raise ValueError(
+                f"windows of one trajectory disagree on {key!r}: {sorted(vals)}; "
+                "a dataset file holds one engine and one physics configuration")
+        v = json.loads(vals.pop())
+        if v is not None:
+            out[key] = v
+    return out
+
+
+def write_trajectory_h5(
+    out_path: Path,
     trajectory_id: str,
     steps: list[StepFiles],
-    out_dir,
+    s1: np.ndarray,
+    s2: np.ndarray,
+    records: list[list[dict]],
+    traj_meta: dict | None = None,
     config_snapshot: dict | None = None,
+    response: dict | None = None,
+    extra_datasets: dict[str, np.ndarray] | None = None,
 ) -> Path:
-    """Featurize all (step, window) hits of one trajectory into traj_{id}.h5."""
-    if not steps:
-        raise ValueError(f"trajectory {trajectory_id} has no steps")
-    n_windows = {len(s.windows) for s in steps}
-    if len(n_windows) != 1:
-        raise ValueError(
-            f"trajectory {trajectory_id}: inconsistent window counts per step: "
-            f"{sorted((s.scene_id, len(s.windows)) for s in steps)}"
-        )
-    w = n_windows.pop()
-    if w == 0:
-        raise FileNotFoundError(
-            f"trajectory {trajectory_id}: no hits files found for its scenes"
-        )
-    t_steps = len(steps)
+    """Write one layout-2 trajectory file from already-computed tensors.
 
-    s1 = np.zeros((t_steps, w, S1_CHANNELS, VOXEL_N, VOXEL_N, VOXEL_N), dtype=np.float32)
-    s2 = np.zeros((t_steps, w, S2_CHANNELS, VOXEL_N, VOXEL_N, VOXEL_N), dtype=np.float32)
+    ``records[t][w]`` is the :func:`window_record` of state t, window w. Used
+    by the hits path below and by the streaming path (features computed by the
+    simulation runner, hits never kept)."""
+    t_steps, w = s1.shape[:2]
     labels = np.zeros((t_steps, VOXEL_N, VOXEL_N, VOXEL_N), dtype=np.uint8)
     change = np.zeros_like(labels)
-    frac = np.zeros((t_steps, VOXEL_N, VOXEL_N, VOXEL_N), dtype=np.float32)
-
-    qc_all: dict[str, dict] = {}
-    seeds: dict[str, int | None] = {}
-    engine = "unknown"
+    frac = np.zeros(labels.shape, dtype=np.float32)
+    gtx: dict[str, np.ndarray] = {}
+    has_gtx = all(sf.gtx_path is not None for sf in steps)
     for ti, sf in enumerate(steps):
         labels[ti], change[ti], frac[ti] = _load_gt(sf)
-        for wi, hp in enumerate(sf.windows):
-            f1, f2, qc = featurize_window(hp)
-            s1[ti, wi] = f1
-            s2[ti, wi] = f2
-            qc_all[f"{sf.scene_id}_w{wi:03d}"] = qc
-            meta = _window_meta(hp)
-            seeds[f"{sf.scene_id}_w{wi:03d}"] = meta.get("seed")
-            engine = meta.get("engine", engine)
+        if has_gtx:
+            with np.load(sf.gtx_path) as g:
+                for k in GTX_DATASETS:
+                    arr = np.asarray(g[k])
+                    gtx.setdefault(k, np.zeros((t_steps,) + arr.shape, dtype=arr.dtype))[ti] = arr
 
-    out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    out_path = out_dir / f"traj_{trajectory_id}.h5"
-    if trajectory_id.startswith("traj_"):  # avoid traj_traj_0001.h5
-        out_path = out_dir / f"{trajectory_id}.h5"
+    flat = [(f"{sf.scene_id}_w{wi:03d}", records[ti][wi])
+            for ti, sf in enumerate(steps) for wi in range(w)]
+    run = _run_settings(flat)
+    traj_meta = dict(traj_meta or {})
+    response = dict(DEFAULT_RESPONSE, **(response or {}))
+    t_days = np.array([_step_t_days(sf) for sf in steps], dtype=np.float64)
 
+    def wgrid(key, dtype):
+        return np.array([[records[ti][wi][key] for wi in range(w)] for ti in range(t_steps)],
+                        dtype=dtype)
+
+    livetime = wgrid("livetime_days", np.float64)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    str_dt = h5py.string_dtype()
     with h5py.File(out_path, "w") as h5:
         h5.create_dataset(
             "features_s1", data=s1, compression="gzip", compression_opts=4,
@@ -290,20 +396,151 @@ def build_trajectory_h5(
         h5.create_dataset("labels", data=labels, compression="gzip", compression_opts=4)
         h5.create_dataset("change", data=change, compression="gzip", compression_opts=4)
         h5.create_dataset("frac", data=frac, compression="gzip", compression_opts=4)
-        h5.attrs["schema_version"] = SCHEMA_VERSION
-        h5.attrs["trajectory_id"] = trajectory_id
-        h5.attrs["engine"] = engine
-        h5.attrs["seeds"] = json.dumps(seeds, sort_keys=True)
-        h5.attrs["config"] = json.dumps(config_snapshot or {}, sort_keys=True)
-        h5.attrs["qc"] = json.dumps(qc_all, sort_keys=True)
-        h5.attrs["scene_ids"] = json.dumps([s.scene_id for s in steps])
+        for k, arr in gtx.items():
+            h5.create_dataset(k, data=arr, compression="gzip", compression_opts=4)
+        for k, arr in (extra_datasets or {}).items():
+            h5.create_dataset(k, data=arr, compression="gzip", compression_opts=4)
+
+        gw = h5.create_group("window")
+        for key in ("n_primaries", "n_six_plane", "n_accepted", "n_secondary_detected",
+                    "n_absorbed", "seed"):
+            gw.create_dataset(key, data=wgrid(key, np.int64))
+        gw.create_dataset("livetime_days", data=livetime)
+        gw.create_dataset("wall_seconds", data=wgrid("wall_seconds", np.float64))
+        gw.create_dataset(
+            "nuisance_json",
+            data=np.array([[json.dumps(records[ti][wi]["nuisance"], sort_keys=True)
+                            for wi in range(w)] for ti in range(t_steps)], dtype=object),
+            dtype=str_dt)
+        gs = h5.create_group("state")
+        gs.create_dataset("t_days", data=t_days)
+        gs.create_dataset("step_index", data=np.array([sf.step_index for sf in steps], np.int32))
+        gs.create_dataset("scene_id", data=np.array([sf.scene_id for sf in steps], dtype=object),
+                          dtype=str_dt)
+        gs.create_dataset("livetime_days", data=livetime.sum(axis=1))
+
+        a = h5.attrs
+        a["schema_version"] = SCHEMA_VERSION
+        a["h5_layout_version"] = H5_LAYOUT_VERSION
+        a["trajectory_id"] = trajectory_id
+        a["degradation_kind"] = str(traj_meta.get("degradation_kind", "unknown"))
+        a["trajectory_seed"] = int(traj_meta.get("seed", -1))
+        a["kinetics"] = json.dumps(traj_meta.get("kinetics", {}), sort_keys=True)
+        a["world_material"] = str(traj_meta.get("kinetics", {}).get("world_material", "unknown"))
+        a["onset_days"] = json.dumps(traj_meta.get("onset_days", {}), sort_keys=True)
+        a["onset_steps"] = json.dumps(traj_meta.get("onset_steps", {}), sort_keys=True)
+        t_on = traj_meta.get("t_onset_days")
+        a["t_onset_days"] = float("nan") if t_on is None else float(t_on)
+        on_step = traj_meta.get("onset_step")
+        a["onset_step"] = -1 if on_step is None else int(on_step)
+        if "exposure_class" in traj_meta:
+            a["exposure_class"] = str(traj_meta["exposure_class"])
+        a["has_gtx"] = bool(gtx)
+        for key in RUN_KEYS:
+            if key in run:
+                v = run[key]
+                a[key] = v if isinstance(v, (str, int, float)) else json.dumps(v)
+        if "engine" not in run:
+            a["engine"] = "unknown"
+        a["secondary_ekin_min_mev"] = float(response["secondary_ekin_min_mev"])
+        a["photon_conversion_prob"] = float(response["photon_conversion_prob"])
+        a["seeds"] = json.dumps({k: (r["seed"] if r["seed"] >= 0 else None) for k, r in flat},
+                                sort_keys=True)
+        a["config"] = json.dumps(config_snapshot or {}, sort_keys=True)
+        a["qc"] = json.dumps({k: r["qc"] for k, r in flat}, sort_keys=True)
+        a["scene_ids"] = json.dumps([s.scene_id for s in steps])
     return out_path
 
 
-def build_all(scenes_dir, hits_dir, out_dir, config_snapshot: dict | None = None):
-    """Discover the campaign and build every trajectory HDF5. Returns paths."""
-    campaign = discover_campaign(scenes_dir, hits_dir)
+def _out_path(out_dir, trajectory_id: str) -> Path:
+    out_dir = Path(out_dir)
+    if trajectory_id.startswith("traj_"):  # avoid traj_traj_0001.h5
+        return out_dir / f"{trajectory_id}.h5"
+    return out_dir / f"traj_{trajectory_id}.h5"
+
+
+def build_trajectory_h5(
+    trajectory_id: str,
+    steps: list[StepFiles],
+    out_dir,
+    config_snapshot: dict | None = None,
+    traj_meta: dict | None = None,
+    response: dict | None = None,
+) -> Path:
+    """Featurize all (step, window) hits of one trajectory into traj_{id}.h5.
+
+    States without any hits file are left out (a deep pair or a partial run
+    is a valid dataset); ``state/step_index`` says which states are present."""
+    steps = [s for s in steps if s.windows]
+    if not steps:
+        raise FileNotFoundError(
+            f"trajectory {trajectory_id}: no hits files found for its scenes"
+        )
+    n_windows = {len(s.windows) for s in steps}
+    if len(n_windows) != 1:
+        raise ValueError(
+            f"trajectory {trajectory_id}: inconsistent window counts per step: "
+            f"{sorted((s.scene_id, len(s.windows)) for s in steps)}"
+        )
+    w = n_windows.pop()
+    t_steps = len(steps)
+    response = dict(DEFAULT_RESPONSE, **(response or {}))
+
+    s1 = np.zeros((t_steps, w, S1_CHANNELS, VOXEL_N, VOXEL_N, VOXEL_N), dtype=np.float32)
+    s2 = np.zeros((t_steps, w, S2_CHANNELS, VOXEL_N, VOXEL_N, VOXEL_N), dtype=np.float32)
+    records: list[list[dict]] = []
+    for ti, sf in enumerate(steps):
+        row = []
+        for wi, hp in enumerate(sf.windows):
+            s1[ti, wi], s2[ti, wi], qc = featurize_window(hp, **response)
+            row.append(window_record(_window_meta(hp), qc))
+        records.append(row)
+    return write_trajectory_h5(_out_path(out_dir, trajectory_id), trajectory_id, steps,
+                               s1, s2, records, traj_meta, config_snapshot, response)
+
+
+def build_all(scenes_dir, hits_dir, out_dir, config_snapshot: dict | None = None,
+              labels_dir=None, response: dict | None = None):
+    """Discover the campaign and build every trajectory HDF5 that has hits.
+    Returns the paths written."""
+    campaign = discover_campaign(scenes_dir, hits_dir, labels_dir)
+    meta = trajectory_metadata(scenes_dir, labels_dir)
+    with_hits = {tid: steps for tid, steps in campaign.items() if any(s.windows for s in steps)}
+    if not with_hits:
+        raise FileNotFoundError(f"no hits files in {hits_dir} match any scene of {scenes_dir}")
     return [
-        build_trajectory_h5(tid, steps, out_dir, config_snapshot)
-        for tid, steps in campaign.items()
+        build_trajectory_h5(tid, steps, out_dir, config_snapshot, meta.get(tid), response)
+        for tid, steps in with_hits.items()
     ]
+
+
+def read_trajectory_h5(path) -> dict:
+    """Metadata of a layout-2 file as plain Python (no feature tensors):
+    ``attrs`` (JSON attrs decoded), ``window`` and ``state`` arrays, dataset
+    shapes. The round-trip reader for the audit probe and the WP4 loader."""
+    json_attrs = ("kinetics", "onset_days", "onset_steps", "seeds", "config", "qc",
+                  "scene_ids", "physics_constructors")
+    out: dict = {"attrs": {}, "window": {}, "state": {}, "shapes": {}}
+    with h5py.File(path, "r") as h5:
+        for k, v in h5.attrs.items():
+            if k in json_attrs and isinstance(v, str):
+                try:
+                    v = json.loads(v)
+                except json.JSONDecodeError:
+                    pass
+            elif isinstance(v, np.generic):
+                v = v.item()
+            out["attrs"][k] = v
+        for grp in ("window", "state"):
+            if grp in h5:
+                for k, ds in h5[grp].items():
+                    arr = ds[()]
+                    if arr.dtype.kind == "O":
+                        arr = np.vectorize(lambda b: b.decode() if isinstance(b, bytes) else b,
+                                           otypes=[object])(arr)
+                    out[grp][k] = arr
+        out["shapes"] = {k: tuple(ds.shape) for k, ds in h5.items() if isinstance(ds, h5py.Dataset)}
+    if "nuisance_json" in out["window"]:
+        out["window"]["nuisance"] = np.vectorize(json.loads, otypes=[object])(
+            out["window"]["nuisance_json"])
+    return out

@@ -25,6 +25,14 @@ Conventions: sigma_xy = sqrt(var(x) + var(y)) and sigma_t = std(t), population
 (ddof=0) statistics over that event/plane's secondary hits, 0 when fewer than
 2 hits. Ratios with zero denominators are 0.
 
+Detector response (contract section 8): the hits file is truth; what a plane
+detects is decided here by :func:`detected_secondaries`. A secondary counts
+when it is charged and has ``ekin_MeV >= secondary_ekin_min_mev`` (default
+1.0). Neutrinos and neutral hadrons never count. A photon counts with
+probability ``photon_conversion_prob`` (default 0: the gamma channels stay
+zero); the draw is a hash of (event, track, plane), so it is reproducible and
+independent of row order.
+
 Voxel mapping (contract section 1): i = floor((x + 500)/50), valid 0..19;
 x = -500 -> 0, x = +499.9 -> 19, x = +500 is OUTSIDE (right-open intervals).
 Flat index = i*400 + j*20 + k. Events whose PoCA falls outside the block are
@@ -40,6 +48,8 @@ from .. import BLOCK_HALF_MM, VOXEL_MM, VOXEL_N, UPPER_PLANE_IDS
 from . import poca, tracks
 
 __all__ = [
+    "DEFAULT_RESPONSE",
+    "detected_secondaries",
     "S1_CHANNELS",
     "S2_CHANNELS",
     "voxel_indices",
@@ -50,6 +60,59 @@ S1_CHANNELS = 9
 S2_CHANNELS = 40
 _N3 = VOXEL_N**3
 _SEC_PDGS = (11, 22, -11)  # per-plane count channel order: e-, gamma, e+
+
+
+#: Detector-model defaults (configs: ``features:`` block; CONTRACTS section 8).
+DEFAULT_RESPONSE = {"secondary_ekin_min_mev": 1.0, "photon_conversion_prob": 0.0}
+
+_NEUTRINOS = (12, 14, 16)
+_CHARGED = (11, 13, 15, 211, 321, 2212, 3112, 3222, 3312, 3334)
+_ION_MIN = 1_000_000_000  # nuclear codes 100ZZZAAAI
+
+
+def _hash_uniform(event_id, track_id, plane_id) -> np.ndarray:
+    """Deterministic uniform [0,1) per (event, track, plane): splitmix64."""
+    x = (np.asarray(event_id, dtype=np.uint64) * np.uint64(0x9E3779B97F4A7C15)
+         + np.asarray(track_id, dtype=np.uint64) * np.uint64(0xBF58476D1CE4E5B9)
+         + np.asarray(plane_id, dtype=np.uint64) * np.uint64(0x94D049BB133111EB))
+    x ^= x >> np.uint64(30)
+    x *= np.uint64(0xBF58476D1CE4E5B9)
+    x ^= x >> np.uint64(27)
+    x *= np.uint64(0x94D049BB133111EB)
+    x ^= x >> np.uint64(31)
+    return (x >> np.uint64(11)).astype(np.float64) / float(1 << 53)
+
+
+def detected_secondaries(
+    hits: pd.DataFrame,
+    secondary_ekin_min_mev: float = DEFAULT_RESPONSE["secondary_ekin_min_mev"],
+    photon_conversion_prob: float = DEFAULT_RESPONSE["photon_conversion_prob"],
+) -> tuple[pd.DataFrame, dict]:
+    """Apply the section 8 detector response rule to the non-primary rows.
+
+    Returns the detected secondary rows and a count of what was dropped."""
+    sec = hits[hits["is_primary"] == 0]
+    apdg = sec["pdg"].abs().to_numpy()
+    ekin = sec["ekin_MeV"].to_numpy(dtype=float)
+    neutrino = np.isin(apdg, _NEUTRINOS)
+    photon = apdg == 22
+    charged = np.isin(apdg, _CHARGED) | (apdg >= _ION_MIN)
+    above = ekin >= float(secondary_ekin_min_mev)
+    keep = charged & above
+    if photon_conversion_prob > 0.0 and photon.any():
+        u = _hash_uniform(sec["event_id"].to_numpy(), sec["track_id"].to_numpy(),
+                          sec["plane_id"].to_numpy())
+        keep |= photon & above & (u < float(photon_conversion_prob))
+    counts = {
+        "n_secondary_rows": int(len(sec)),
+        "n_secondary_detected": int(keep.sum()),
+        "n_sec_neutrino": int(neutrino.sum()),
+        "n_sec_photon": int(photon.sum()),
+        "n_sec_photon_detected": int((keep & photon).sum()),
+        "n_sec_neutral_other": int((~charged & ~photon & ~neutrino).sum()),
+        "n_sec_charged_below_threshold": int((charged & ~above).sum()),
+    }
+    return sec[keep], counts
 
 
 def voxel_indices(pts: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -82,13 +145,15 @@ def _line_point(a_x, a_y, b_x, b_y, z):
     return np.stack([a_x + b_x * z, a_y + b_y * z, np.full_like(a_x, z)], axis=1)
 
 
-def _stream2_vectors(hits: pd.DataFrame, events: pd.DataFrame) -> np.ndarray:
-    """Per-event Stream 2 raw 40-vectors [40, n_ev] for the given fitted events."""
+def _stream2_vectors(sec_all: pd.DataFrame, events: pd.DataFrame) -> np.ndarray:
+    """Per-event Stream 2 raw 40-vectors [40, n_ev] for the given fitted events.
+
+    ``sec_all`` holds the DETECTED secondary rows (see detected_secondaries)."""
     n_ev = len(events)
     vec = np.zeros((S2_CHANNELS, n_ev))
     ev_index = pd.Index(events["event_id"].to_numpy())
 
-    sec = hits[(hits["is_primary"] == 0) & hits["event_id"].isin(ev_index)]
+    sec = sec_all[sec_all["event_id"].isin(ev_index)]
     upper_counts = np.zeros(n_ev)
     lower_counts = np.zeros(n_ev)
     sec_edep_total = np.zeros(n_ev)
@@ -140,15 +205,22 @@ def _stream2_vectors(hits: pd.DataFrame, events: pd.DataFrame) -> np.ndarray:
     return vec
 
 
-def featurize_window(hits) -> tuple[np.ndarray, np.ndarray, dict]:
+def featurize_window(
+    hits,
+    secondary_ekin_min_mev: float = DEFAULT_RESPONSE["secondary_ekin_min_mev"],
+    photon_conversion_prob: float = DEFAULT_RESPONSE["photon_conversion_prob"],
+) -> tuple[np.ndarray, np.ndarray, dict]:
     """Full window pipeline: hits (path or DataFrame) -> (s1, s2, qc).
 
     Returns Stream 1 float32 [9,20,20,20], Stream 2 float32 [40,20,20,20] and
-    the QC dict (event bookkeeping per contract section 8).
+    the QC dict (event bookkeeping per contract section 8, including what the
+    detector response rule kept and dropped).
     """
     df = tracks.load_hits(hits) if not isinstance(hits, pd.DataFrame) else hits
     events, qc = tracks.fit_tracks(df)
     qc = dict(qc)
+    sec, sec_counts = detected_secondaries(df, secondary_ekin_min_mev, photon_conversion_prob)
+    qc.update(sec_counts)
     qc.setdefault("n_poca_outside", 0)
     qc.setdefault("n_parallel", 0)
     qc["n_accepted"] = 0
@@ -222,7 +294,7 @@ def featurize_window(hits) -> tuple[np.ndarray, np.ndarray, dict]:
     s1_full = np.concatenate([s1_mean, counts[None, :]], axis=0)
     s1 = s1_full.reshape(S1_CHANNELS, VOXEL_N, VOXEL_N, VOXEL_N).astype(np.float32)
 
-    s2_vals = _stream2_vectors(df, acc_events)
+    s2_vals = _stream2_vectors(sec, acc_events)
     s2_mean = _mean_scatter(s2_vals, flat, counts)
     s2 = s2_mean.reshape(S2_CHANNELS, VOXEL_N, VOXEL_N, VOXEL_N).astype(np.float32)
     return s1, s2, qc
