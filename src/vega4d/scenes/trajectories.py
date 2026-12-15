@@ -519,7 +519,8 @@ def _finish_info(kind: str, info: Mapping[str, Any], scenes: Sequence[Scene]) ->
     kin = {k: (_finite_or_none(v) if isinstance(v, float) else v)
            for k, v in info.get("kinetics", {}).items()}
     kin["world_material"] = scenes[0].world.material
-    return {"kinetics": kin, "onset_days": onsets, "onset_steps": steps,
+    return {"exposure_class": dk.exposure_class(kin),
+            "kinetics": kin, "onset_days": onsets, "onset_steps": steps,
             "t_onset_days": t_on, "onset_step": step}
 
 

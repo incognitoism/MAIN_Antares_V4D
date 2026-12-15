@@ -231,6 +231,29 @@ prints the plan and the disk estimate; `--probe [S]` runs the first N windows fo
   `ConformalHorizon`, i.e. exactly like the guarantee layer's own score.
 - One α convention everywhere: horizon-wise, per structure, default 0.05.
 
+## 10c. Nuisance data (`vega4d.nuisance`, `scripts/fetch_gmdn.py`, `scripts/paddle_*.py`)
+- **GMDN** (`scripts/fetch_gmdn.py --station Nagoya --years ... --block configs/nuisance_gmdn.yaml
+  [--into campaign.yaml]`): downloads the uncorrected hourly files listed on the Shinshu archive
+  page into `data_ext/gmdn/` (kept as served, header included), fits
+  `ln R = a_file + β(P−P0) + annual + diurnal + semidiurnal + residual` and writes the campaign
+  YAML block `nuisance: {source, citation, model, barometric_coeff_pct_per_hpa (+ se),
+  pressure {p0_hpa, sd_hpa, annual/diurnal/semidiurnal_amp_hpa}, rate {seasonal/diurnal/
+  semidiurnal_amp_pct, residual_sd_pct_hourly, poisson_sd_pct_hourly, residual_sd_pct_daily,
+  residual_ar1_daily}, forbush {drop_pct, per_year}}`. Inside a campaign YAML the block sits
+  between marker comments and is replaced in place. Citation: GMDN collaboration,
+  http://hdl.handle.net/10091/0002001448.
+- **`exposure_class`** per trajectory (campaign manifest, labels manifest, h5 attr): EN 206 label
+  from the surface chloride content the trajectory was generated with, `vega4d.scenes.degradation.
+  exposure_class`: Cs < 1.0 % → XD1, < 1.5 % → XD2, else XD3 (XS family for `source="marine"`);
+  `no_chloride` when the trajectory has no chloride load. **The boundaries are placeholders** until
+  the civil co-author sets them.
+- **Paddle counter log** (`scripts/paddle_logger.py`): CSV, one row per interval,
+  `t_start_utc,t_end_utc,live_s,n_a,n_b,n_coinc,pressure_hpa,temperature_c,humidity_pct,note`;
+  input lines `C n_a n_b n_coinc` (cumulative) and `S pressure_hPa temp_C [rh]`.
+  `scripts/paddle_analyze.py`: Poisson fit of the burn-in rate on pressure and temperature, then
+  a sequential test for the pre-registered fractional drop (mixture likelihood-ratio process,
+  alarm at 1/α).
+
 ## 11. Quality bar
 
 No stubs, no TODO-as-implementation. Docstrings with physics citations where applicable. Python ≥ 3.10; deps: numpy, scipy, h5py, pyyaml, pandas (+pytest). C++17; Geant4 11.x API confined to `sim/`; scene parsing must live in a Geant4-free translation unit testable with plain g++. Determinism: same seed ⇒ same outputs (within float tolerance).

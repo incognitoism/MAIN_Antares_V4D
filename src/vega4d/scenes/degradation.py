@@ -218,3 +218,34 @@ def moisture_time_to_depth_days(depth_mm: float, D_m2_s: float, threshold: float
         return 0.0
     k = 2.0 * math.sqrt(D_m2_s) * float(erfcinv(threshold))  # m / sqrt(s)
     return (depth_mm * 1e-3 / k) ** 2 / SECONDS_PER_DAY
+
+
+# ----------------------------------------------------------------------------- exposure class
+
+#: EN 206 chloride exposure classes from the surface chloride content the
+#: trajectory was generated with (% by weight of cement). The class boundaries
+#: are a PLACEHOLDER set on 2026-12-15, to be replaced by the civil
+#: co-author's: EN 206 defines the classes by environment (XD: chlorides other
+#: than sea water; XS: sea water; 1 = moderate / airborne, 2 = wet or
+#: submerged, 3 = cyclic wet-dry / tidal-splash), not by a chloride number.
+EXPOSURE_CLASS_CS_BOUNDS_PCT = (1.0, 1.5)        # < 1.0: class 1; < 1.5: class 2; else 3
+EXPOSURE_NO_CHLORIDE = "no_chloride"
+
+
+def exposure_class(kinetics, source: str = "deicing",
+                   bounds_pct=EXPOSURE_CLASS_CS_BOUNDS_PCT) -> str:
+    """EN 206 class label of a trajectory from its chloride parameters.
+
+    ``kinetics``: the trajectory's kinetics record. Trajectories generated
+    without a surface chloride content (crack, moisture, honeycomb, healthy)
+    get ``"no_chloride"``: the model applies no chloride load to them.
+    ``source``: ``"deicing"`` -> XD family, ``"marine"`` -> XS family.
+    """
+    cs = (kinetics or {}).get("Cs_pct")
+    if cs is None:
+        return EXPOSURE_NO_CHLORIDE
+    if source not in ("deicing", "marine"):
+        raise ValueError("source must be 'deicing' or 'marine'")
+    family = "XD" if source == "deicing" else "XS"
+    lo, hi = bounds_pct
+    return f"{family}{1 if float(cs) < lo else 2 if float(cs) < hi else 3}"

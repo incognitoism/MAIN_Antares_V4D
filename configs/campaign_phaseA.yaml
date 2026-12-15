@@ -6,6 +6,11 @@
 #   add --dry-run to see the plan and the disk estimate, --probe to measure
 #   throughput for 10 minutes (nothing is saved), Ctrl-C to stop cleanly.
 #
+# Throughput measured on this laptop on 2026-12-15 (10-minute probe, M4, 4 performance
+# + 6 efficiency cores): 41,994 muons/s at --jobs 8 (5,249 per job) -> 54.5 h for the
+# whole plan; 45,184 muons/s at --jobs 10 -> 50.7 h. One job alone does 11,441 muons/s,
+# so the 26 h planning figure (8 x 11,300) does not hold on this machine.
+#
 # Blocks run in the order written. A window is identified by (physics tag,
 # scene, window) and seeded from (campaign seed, scene, window), so the gold
 # slice reuses windows 0-7 of the deep pairs' scenes instead of simulating them

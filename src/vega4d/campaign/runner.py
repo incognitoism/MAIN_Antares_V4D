@@ -159,6 +159,22 @@ def geant4_env(env_script: str | None = None) -> dict[str, str]:
     return dict(_ENV_CACHE[script])
 
 
+_GEOM_BAD = ("geomnav", "overlap is detected", "overlapping with", "stuck track")
+
+
+def geometry_warnings(log_path: Path) -> list[str]:
+    """Lines of a Geant4 log that report an overlap or a navigation problem.
+    ("Checking overlaps for volume ... OK!" is the check passing, not a warning.)
+    Any such line fails the window: a STOP condition of the campaign."""
+    out = []
+    with open(log_path, "r", errors="replace") as fh:
+        for line in fh:
+            low = line.lower()
+            if any(k in low for k in _GEOM_BAD):
+                out.append(line)
+    return out
+
+
 def _kill(proc: subprocess.Popen) -> None:
     if proc.poll() is None:
         try:
@@ -176,29 +192,29 @@ def _kill(proc: subprocess.Popen) -> None:
 
 
 def _pump(fd: int, proc: subprocess.Popen, q: "queue.Queue[bytes | None]") -> None:
-    """Drain the pipe as fast as the engine writes, so the engine never waits
-    for the featurizer."""
+    """Drain the pipe as soon as bytes arrive, so the engine never waits for
+    the featurizer. A named pipe holds only a few kilobytes: the reader must
+    wake on data (select), not on a timer, or the engine stalls on every fill
+    (measured 2026-12-15: a 10 ms polling sleep cost 30 % of the throughput)."""
+    import select
+
     try:
         while True:
+            ready, _, _ = select.select([fd], [], [], 0.25)
+            if not ready:
+                if proc.poll() is not None:
+                    break
+                continue
             try:
                 data = os.read(fd, 1 << 20)
             except BlockingIOError:
-                time.sleep(0.01)
                 continue
             if data:
                 q.put(data)
             elif proc.poll() is not None:
-                # writer gone: one last read catches bytes written just before exit
-                try:
-                    tail = os.read(fd, 1 << 20)
-                except BlockingIOError:
-                    tail = b""
-                if tail:
-                    q.put(tail)
-                    continue
-                break
+                break                      # writer closed and gone: end of stream
             else:
-                time.sleep(0.02)           # writer has not opened the pipe yet
+                time.sleep(0.02)           # no writer yet (engine still initialising)
     finally:
         q.put(None)
 
@@ -292,6 +308,10 @@ def _run_geant4(task: Task, root: Path, features: dict, parent_pid: int,
         return {"status": "probe", "task": task.name, "tag": task.tag,
                 "events": stream.max_event_id + 1, "wall": wall, "rows": stream.rows}
 
+    bad = geometry_warnings(log_path)
+    if bad:
+        raise RuntimeError(f"{task.name}: geometry warning in the Geant4 log ({bad[0].strip()!r}, "
+                           f"{len(bad)} line(s)); see {log_path}")
     meta = json.loads((tmp / "hits.meta.json").read_text())
     if int(meta.get("n_primaries", -1)) != task.n_muons:
         raise RuntimeError(f"{task.name}: sidecar reports {meta.get('n_primaries')} primaries, "
@@ -459,14 +479,17 @@ def probe(plan: Plan, jobs: int, seconds: float, repo: Path, resume: bool = True
     if not tasks:
         print("[probe] nothing pending", file=out)
         return {"rate_total": 0.0, "eta_seconds": 0.0, "jobs": []}
-    first = tasks[:jobs]
+    # spread over the pending list, so the sample is a mix of the blocks to come
+    # and not only the first block's scenes
+    stride = max(1, len(tasks) // jobs)
+    first = tasks[::stride][:jobs]
     ctx = mp.get_context("spawn")
     stop = ctx.Event()
     _install_stop(stop)
     deadline = time.time() + float(seconds)
     gen = plan.config.get("generator", {}) or {}
-    print(f"[probe] {len(first)} window(s) in parallel for {seconds:.0f} s "
-          f"({first[0].tag}, {first[0].n_muons:.3g} primaries each; results are discarded)",
+    print(f"[probe] {len(first)} window(s) in parallel for {seconds:.0f} s, taken evenly from "
+          f"the {len(tasks)} pending windows (results are discarded)",
           file=out, flush=True)
     with _pool(len(first), stop) as ex:
         futs = [ex.submit(_worker, t, str(plan.root), plan.features, os.getpid(), deadline,
@@ -481,7 +504,9 @@ def probe(plan: Plan, jobs: int, seconds: float, repo: Path, resume: bool = True
             rate = r["rate"]
         else:
             rate = 0.0
-        rows.append({"task": r["task"], "status": r["status"], "rate": rate,
+        # standard-speed rate: a slower physics option counts for more work
+        rows.append({"task": f"{t.block} {r['task']}", "status": r["status"],
+                     "rate": rate / t.relative_speed, "raw_rate": rate,
                      "error": r.get("error")})
     total = sum(x["rate"] for x in rows)
     work = standard_muons(tasks)

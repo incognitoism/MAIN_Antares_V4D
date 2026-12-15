@@ -53,3 +53,6 @@ Thumbs.db
 .idea/
 .vscode/
 *.swp
+
+# third-party data downloads (GMDN): fetched by scripts/fetch_gmdn.py, not redistributed here
+data_ext/

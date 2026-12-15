@@ -350,3 +350,15 @@ def test_geant4_clean_stop_then_resume_and_probe(tmp_path):
     # the QC sample holds complete events, about 1 %
     s = pd.read_csv(next(root.glob("hits_qc/*/*.csv.gz")))
     assert 0.003 < s["event_id"].nunique() / 150_000 * (150_000 / 39_000) < 0.03
+
+
+def test_geometry_warnings_fail_a_window_but_passed_checks_do_not(tmp_path):
+    ok = tmp_path / "ok.log"
+    ok.write_text("Checking overlaps for volume Bar0_Seg0_Steel:0 (G4Tubs) ... OK! \nvega4d_sim: event 100\n")
+    assert R.geometry_warnings(ok) == []
+    bad = tmp_path / "bad.log"
+    bad.write_text("Checking overlaps for volume X:0 (G4Box) ...\n"
+                   "-------- WWWW ------- G4Exception-START -------- WWWW -------\n"
+                   "      Overlap is detected for volume X:0 (G4Box)\n"
+                   "*** G4Exception : GeomNav1002\n")
+    assert len(R.geometry_warnings(bad)) == 2

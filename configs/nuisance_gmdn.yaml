@@ -1,0 +1,25 @@
+# >>> nuisance block (scripts/fetch_gmdn.py; do not edit by hand) >>>
+nuisance:
+  source: GMDN Nagoya uncorrected, channel V, 2023-2025, 24648 valid hours
+  citation: GMDN collaboration, Global Muon Detector Network (GMDN) data, http://hdl.handle.net/10091/0002001448
+  model: ln R = a + beta (P - P0) + annual + diurnal + semidiurnal + residual
+  barometric_coeff_pct_per_hpa: -0.1327
+  barometric_coeff_se_pct_per_hpa: 0.0011
+  pressure:
+    p0_hpa: 1005.08
+    sd_hpa: 6.4
+    annual_amp_hpa: 5.1
+    diurnal_amp_hpa: 0.659
+    semidiurnal_amp_hpa: 0.722
+  rate:
+    seasonal_amp_pct: 1.9316
+    diurnal_amp_pct: 0.2048
+    semidiurnal_amp_pct: 0.047
+    residual_sd_pct_hourly: 0.8968
+    poisson_sd_pct_hourly: 0.0592
+    residual_sd_pct_daily: 0.8521
+    residual_ar1_daily: 0.869
+  forbush:
+    drop_pct: 2.0
+    per_year: 2.67
+# <<< nuisance block <<<
