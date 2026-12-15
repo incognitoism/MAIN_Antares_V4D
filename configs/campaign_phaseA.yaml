@@ -11,7 +11,7 @@
 # whole plan; 45,184 muons/s at --jobs 10 -> 50.7 h. One job alone does 11,441 muons/s,
 # so the 26 h planning figure (8 x 11,300) does not hold on this machine.
 #
-# Blocks run in the order written. A window is identified by (physics tag,
+# Blocks run in the order written: A1, A2, A4, A3 (reordered 2026-12-15). A window is identified by (physics tag,
 # scene, window) and seeded from (campaign seed, scene, window), so the gold
 # slice reuses windows 0-7 of the deep pairs' scenes instead of simulating them
 # again: 818 windows, 8.18e9 primaries in total (8.5e9 if nothing were shared).
@@ -76,15 +76,23 @@ blocks:
     keep_hits: 1.0
     relative_speed: 0.24
     geant4: {em_option: 4}
-  # A2 — deep delamination pair: baseline state and the first changed state
-  # (the trajectory's onset step), 64 windows x 1e7 = 10 days of exposure per frame.
+  # A2 — deep delamination pair: the consecutive pair of traj_0002 with the largest
+  # change_from_prev (states 3 -> 4, 123 changed voxels; scan of all 50 delamination
+  # trajectories on 2026-12-15: overall best traj_0062 (3, 4) with 174, within a
+  # factor 2). 64 windows x 1e7 = 10 days of exposure per frame.
   - name: A2_deep_delamination
     trajectories: [traj_0002]
-    states: [0, onset]
+    states: [3, 4]
     windows: 64
     muons_per_window: 1.0e7
-  # A3 — gold slice: first trajectory of each kind, 12 states, 8 x 1e7 per state
-  # (tier-B exposure). State by state across the five changing/healthy kinds,
+  # A4 — deep healthy pair, same states and exposure as A2.
+  - name: A4_deep_healthy
+    trajectories: [traj_0006]
+    states_from: A2_deep_delamination
+    windows: 64
+    muons_per_window: 1.0e7
+  # A3 — gold slice, runs last and reuses windows 0-7 of the A2 and A4 scenes:
+  # first trajectory of each kind, 12 states, 8 x 1e7 per state (tier-B exposure). State by state across the five changing/healthy kinds,
   # honeycomb_static last.
   - name: A3_gold_slice
     trajectories: [traj_0001, traj_0002, traj_0003, traj_0004, traj_0006, traj_0005]
@@ -93,9 +101,3 @@ blocks:
     muons_per_window: 1.0e7
     order: state_major
     last: [traj_0005]
-  # A4 — deep healthy pair, same states and exposure as A2.
-  - name: A4_deep_healthy
-    trajectories: [traj_0006]
-    states_from: A2_deep_delamination
-    windows: 64
-    muons_per_window: 1.0e7

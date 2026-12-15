@@ -377,3 +377,33 @@ Six actions this week, about three hours of your time in total; everything else 
 **What Claude writes for you:** the three emails, the tabletop protocol, the pre-registration text, the theory and methods sections, the systematics table, the shower-yield fit and closures from the Geant4 files, Figure 1 and the money figure.
 
 **Key file locations:** repo `~/project_antares/vega4d`; audit `docs/ARCHITECTURE_AUDIT.md`; plan `docs/ANTARES_EXECUTION_PLAN.md` (once the October patch is in); runbooks `docs/CAMPAIGN_RUNBOOK.md`, `AWS_LAUNCH_RUNBOOK.md`; tier configs `configs/campaign_{pilot_fastsim,bulk_fastsim,gold_geant4}.yaml`; theory `src/vega4d/theory/bound.py`, `docs/THEORY.md`; paper source in the Overleaf zip (add it to the repo under `paper/`).
+
+## Addendum, 15 Dec 2026 (late): Phase A as it will be launched
+
+**Throughput on the laptop (M4, 4 performance + 6 efficiency cores), Geant4, cut 0.1 mm, EM option 0.**
+
+| Jobs | Total muons/s | Per job | Whole plan (818 windows, 8.18e9 primaries) |
+| --- | --- | --- | --- |
+| 1 | 11,441 | 11,441 | — |
+| 4 | 29,696 | 7,424 | 77.1 h |
+| 6 | 33,030 | 5,505 | 69.3 h |
+| 8 (10-minute probe) | 41,994 | 5,249 | 54.5 h |
+| 10 | 45,184 | 4,518 | 50.7 h |
+
+The 8-job row is the 10-minute probe; the others are 75-second runs. One job alone reaches the planning figure, but it does not multiply by eight on this machine, so **Phase A is 54.5 h at 8 jobs, not 26 h.**
+
+**Order: A1, A2, A4, A3** (was A1, A2, A3, A4). At 8 jobs: A1 with the cut and EM extras done after about 1.6 h, A2 after about 10 h, A4 after about 18.5 h, A3 after 54.5 h. A3 still reuses windows 0–7 of the A2 and A4 scenes, so the plan stays at 818 windows (8.18e9 primaries; disk about 15.5 GB). The run is resumable and stops cleanly on Ctrl-C.
+
+**A2 pair.** Scan of `change_from_prev` in the gt arrays of all 50 delamination trajectories, largest consecutive pair per trajectory: traj_0002 has its largest step at states (3, 4) with 123 changed voxels; the overall best is traj_0062 (3, 4) with 174. That is within a factor 2 (ratio 1.41), so A2 stays on traj_0002 and uses **states 3 and 4, 123 changed voxels**; no seventh trajectory in A3. A4 (traj_0006, healthy) takes the same two states. The earlier choice (states 0 and 2, the onset step) had one changed voxel.
+
+**GMDN nuisance fit** (Nagoya, vertical channel, uncorrected, 2023–2025, 24,648 valid hours; `configs/nuisance_gmdn.yaml`):
+
+- barometric coefficient −0.1327 ± 0.0011 %/hPa; pressure sd 6.4 hPa, annual amplitude 5.1 hPa, semidiurnal 0.72 hPa
+- rate: seasonal amplitude 1.93 %, diurnal 0.20 %
+- residual after the fit: 0.897 % hourly against 0.059 % Poisson; 0.852 % daily with lag-one autocorrelation 0.869
+- Forbush-like drops above 2 %: 2.67 per year
+- the residual is dominated by slow drifts, not counting noise; the atmospheric-temperature correction is the next fit
+
+**Exposure class.** Each trajectory carries `exposure_class` from its surface chloride: below 1.0 % → XD1, below 1.5 % → XD2, otherwise XD3; `no_chloride` for the four kinds without a chloride parameter. These boundaries are placeholders: EN 206 defines the XD classes by environment, not by a chloride number, and the civil co-author sets the mapping. Current counts: corrosion 24 XD2 / 26 XD3, delamination 27 XD2 / 23 XD3, the other 200 `no_chloride`.
+
+**While Phase A runs:** single-process work only, no C++ builds, no full test suites. The fast-engine closure run (`configs/campaign_gold_fastsim_closure.yaml`) waits until Phase A is finished and runs at 1e6 per window with one job.
