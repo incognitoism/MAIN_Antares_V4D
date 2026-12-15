@@ -145,3 +145,32 @@ of re-running 14,400 times. Kill switch: `aws batch terminate-job --job-id
 <array id> --reason stop` (terminates all children), then disable the queue;
 the Spot CE scales to minvCpus=0 when the queue drains — **verify the queue is
 empty when done so you stop paying.**
+
+## Local smoke runs, 2026-12-15 — LAPTOP, NOT GRAVITON
+
+`vega4d_sim` built on the laptop (Apple M4, macOS, Geant4 11.3.2, FTFP_BERT,
+default cuts, serial) from commit `77ce510` with no compile errors or
+warnings; the app is as merged, before Phase 1 steps 1–4. Outputs are in
+`data_full/hits_smoke/`. These are the Phase 3 smokes A–D of the Geant4-tier
+brief with the same pass criteria; Smoke E waits for `--cut-mm`.
+
+| Smoke | What | Result |
+|---|---|---|
+| A | `traj_0001_t00`, 20,000 primaries, seed 1 | exit 0; hits and sidecar written; no overlap, GeomNav, warning or exception lines |
+| B | `traj_0261_t10` (formerly rejected crack), 2,000 primaries | exit 0; `Defect0` is a `G4IntersectionSolid` and its overlap check is OK; no overlap or GeomNav warnings |
+| C | `traj_0261_t10`, 20,000 primaries, seed 7, twice | gzip bytes, CSV and sidecar identical; seed 8 differs |
+| D | `pytest -q` and `scripts/test_cpp.sh` on the laptop (the image's `test` mode is `pytest -q`) | 190 passed; all C++ checks passed |
+
+Measurements (`scripts/measure_run.py`), 200,000 primaries on `traj_0001_t00`
+unless noted:
+
+| Quantity | Geant4, laptop | Fast engine |
+|---|---|---|
+| Muons/s per core (**laptop, not Graviton**) | 12,600 (7,300 at 20,000 primaries, where the 1.3 s start-up shows) | 8,700 |
+| Six-plane fraction | 9.37 ± 0.07 % | 9.77 % |
+| Upper-only fraction | 11.44 % | 11.18 % |
+| Secondary tracks on a plane per 10⁴ primaries | 1,203 (γ 715, e⁻ about 410, the rest ν from muon decay, e⁺, n) | 12.3 |
+| Absorbed fraction | not in the sidecar yet (Phase 1 step 2) | 0.58 % |
+
+Not changed on the strength of a laptop number: `batch.geant4_muons_per_sec`
+(25) in `aws/aws_config.yaml`.
