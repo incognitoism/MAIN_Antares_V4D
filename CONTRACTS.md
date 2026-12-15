@@ -72,7 +72,7 @@ Rules:
 
 These two are the only generators. `gaisser_plane` is the only cosmic generator in either engine; a targeted variant (`gaisser_targeted`, execution plan WP1.2) is not started and is reserved for schema 0.2.0.
 
-Livetime bookkeeping: run metadata records `n_primaries` and `equivalent_livetime_days` computed via `physics/flux.py` (integrated flux ≈ 1 muon·cm⁻²·min⁻¹ on a horizontal surface; document the acceptance approximation used).
+Livetime bookkeeping (changed 2026-12-15): run metadata records `n_primaries`, `flux_window_per_cm2_min`, `thrown_per_day`, `site_normalisation` and `equivalent_livetime_days = n_primaries / thrown_per_day`. `flux_window_per_cm2_min` is the integral of the generated spectrum over the generated window through a horizontal surface, ∫dΩ cosθ ∫Φ dE = **0.7683 muon·cm⁻²·min⁻¹** for E ∈ [0.2, 500] GeV, θ ≤ 70° (`physics/flux.py`, twin in `MuonSampler::windowFluxPerCm2Min`), so the 2.4 m × 2.4 m source plane throws **6.37 × 10⁷ primaries per day**. Sidecars written before this date used the round number 1 muon·cm⁻²·min⁻¹ (8.29 × 10⁷ per day) and understate livetime by 23 %. `site_normalisation` (default 1.0) is the ratio of the true flux at a site to this parameterisation: a systematic, fixed by a baseline rate measurement, never folded into the generator.
 
 ## 6. Hits file (engine output → features input)
 
@@ -84,7 +84,7 @@ event_id,plane_id,track_id,parent_id,pdg,is_primary,x_mm,y_mm,z_mm,px_MeV,py_MeV
 
 - `is_primary`=1 iff the primary muon (Geant4 track_id 1; fastsim: one primary per event, synthetic secondaries track_id > 1).
 - Fastsim secondaries carry `pdg` ∈ {11, −11, 22} with approximate kinematics; identical column shape.
-- Sidecar `hits_{scene_id}_w{window:03d}.meta.json`: `{"n_primaries": int, "seed": int, "engine": "geant4|fastsim", "generator": str, "equivalent_livetime_days": float, "schema_version": "0.1.0"}`.
+- Sidecar `hits_{scene_id}_w{window:03d}.meta.json`: `{"n_primaries": int, "seed": int, "engine": "geant4|fastsim", "generator": str, "equivalent_livetime_days": float, "flux_window_per_cm2_min": float, "thrown_per_day": float, "site_normalisation": float, "schema_version": "0.1.0"}`.
 
 ## 7. Degradation kinetics (defaults in `configs/degradation.yaml`; cite in docstrings)
 

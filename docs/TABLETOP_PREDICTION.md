@@ -70,19 +70,26 @@ quadrature within 0.1 %.
 ## Known limits of the prediction
 
 1. **Soft component.** Real paddles also count electrons, positrons and
-   photons. 25 cm of concrete is about 2.2 radiation lengths and does not
-   remove them; 10 cm of steel (5.7 radiation lengths) removes most of what is
-   left. Neither calculation includes them, so the measured fractional change
-   is expected to be **larger** than the table, most of all for the 10 cm
-   plate. A measured value below the table would be the surprising direction.
+   photons, and neither calculation includes them. The paddles sit under 25 cm
+   of concrete (about 2.2 radiation lengths), which has already removed most
+   of the soft component before any plate is added, so the expected excess is
+   modest. What survives is absorbed by steel, most by the 10 cm plate (5.7
+   radiation lengths). The registered direction: the measured fractional
+   change is **equal to or somewhat larger than** the table, with the largest
+   excess for the 10 cm plate. A measured value below the table would be the
+   surprising direction.
 2. **Low-energy flux.** The plates only remove muons between 0.25 and 0.36 GeV
    total energy at vertical incidence, where the parameterisation is an
    extrapolation and the true flux depends on altitude, latitude and solar
-   activity.
-3. **Rate normalisation.** The spectrum integrates to 0.77 muons cm⁻² min⁻¹
-   through a horizontal surface inside the generator window, not the round
-   1 cm⁻² min⁻¹ that `physics/flux.py` uses for livetime bookkeeping. The
-   absolute rates above inherit the 0.77; the fractional changes do not care.
+   activity. The ±20 % tilt below 1 GeV that stands in for this is an
+   **assumption**, not a measurement.
+3. **Rate normalisation.** The spectrum integrates to 0.7683 muons cm⁻² min⁻¹
+   through a horizontal surface inside the generator window; since 2026-12-15
+   `physics/flux.py` books livetime from that integral. The true flux at the
+   bench is this number times a **site normalisation** (default 1.0, a
+   separate factor carried in every sidecar). **The no-plate coincidence rate
+   of the paddles measures it:** site normalisation = measured baseline rate /
+   (table rate × paddle efficiency²). The fractional changes do not depend on it.
 4. Accidental coincidences, dead time and paddle efficiency are not modelled.
    Only the primary muon is scored in Geant4.
 

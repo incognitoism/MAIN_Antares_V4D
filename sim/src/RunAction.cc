@@ -12,6 +12,7 @@
 #include "G4Run.hh"
 #include "globals.hh"
 
+#include "MuonSampler.hh"
 #include "Vega4DGeometry.hh"
 
 namespace vega4d {
@@ -68,22 +69,23 @@ std::string RunAction::metaPathFor(const std::string& outPath) {
   return outPath + ".meta.json";
 }
 
-double RunAction::equivalentLivetimeDays(long long nPrimaries) {
-  // Contract §5 livetime bookkeeping. Approximation (documented on the Python
-  // side in physics/flux.py as well): the rule-of-thumb integral intensity of
-  // cosmic muons through a horizontal surface at sea level is
-  //   I ~ 1 muon cm^-2 min^-1   (PDG "Cosmic Rays" review).
-  // Every generated primary starts on the source plane of area
-  //   A = (2 * 1200 mm)^2 = 240 cm * 240 cm = 57600 cm^2,
-  // so N primaries represent N / (I * A) minutes of sky. Our generator only
-  // covers theta <= 70 deg and E_total in [0.2, 500] GeV, which contains the
-  // large majority of the all-angle integral; that residual acceptance
-  // difference is deliberately absorbed into the 1 cm^-2 min^-1 constant so
-  // both engines and the Python bookkeeping agree by construction.
+double RunAction::thrownPerDay() {
+  // Contract §5 livetime bookkeeping (changed 2026-12-15; twin of
+  // vega4d.physics.flux.thrown_per_day). Every primary starts on the source
+  // plane of area A = (2 * 1200 mm)^2 = 57600 cm^2, and the generator draws
+  // from the Gaisser-Guan spectrum inside E_total in [0.2, 500] GeV, theta <=
+  // 70 deg, whose integral through a horizontal surface is
+  // MuonSampler::windowFluxPerCm2Min() = 0.7683 cm^-2 min^-1. Hence
+  // 6.37e7 primaries per day. (Before: the PDG round number 1 cm^-2 min^-1,
+  // which understated every livetime by 23 %.) The site normalisation — true
+  // flux at a site over this parameterisation — is a separate factor, 1.0.
   const double areaCm2 =
       (2.0 * kSourceHalfMm / 10.0) * (2.0 * kSourceHalfMm / 10.0);
-  const double minutes = static_cast<double>(nPrimaries) / areaCm2;
-  return minutes / 1440.0;  // minutes per day
+  return areaCm2 * MuonSampler::windowFluxPerCm2Min() * kSiteNormalisation * 1440.0;
+}
+
+double RunAction::equivalentLivetimeDays(long long nPrimaries) {
+  return static_cast<double>(nPrimaries) / thrownPerDay();
 }
 
 void RunAction::BeginOfRunAction(const G4Run* /*run*/) {
@@ -122,12 +124,18 @@ void RunAction::writeMeta(long long nPrimaries) const {
   }
   std::ostringstream days;
   days << std::setprecision(12) << equivalentLivetimeDays(nPrimaries);
+  std::ostringstream fluxStr, thrownStr;
+  fluxStr << std::setprecision(12) << MuonSampler::windowFluxPerCm2Min();
+  thrownStr << std::setprecision(12) << thrownPerDay();
   out << "{\n"
       << "  \"n_primaries\": " << nPrimaries << ",\n"
       << "  \"seed\": " << seed_ << ",\n"
       << "  \"engine\": \"geant4\",\n"
       << "  \"generator\": \"" << jsonEscape(generatorName_) << "\",\n"
       << "  \"equivalent_livetime_days\": " << days.str() << ",\n"
+      << "  \"flux_window_per_cm2_min\": " << fluxStr.str() << ",\n"
+      << "  \"thrown_per_day\": " << thrownStr.str() << ",\n"
+      << "  \"site_normalisation\": " << kSiteNormalisation << ",\n"
       << "  \"schema_version\": \"" << kSchemaVersion << "\"\n"
       << "}\n";
 }

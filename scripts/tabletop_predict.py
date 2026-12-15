@@ -190,12 +190,8 @@ def rate_per_hour(setup: Setup, range_scale: float = 1.0, shape: float = 0.0,
 def window_flux_per_cm2_s(n_theta: int = 2000, n_e: int = 6000) -> float:
     """J = Int dOmega cos(theta) Int Phi dE over the generator window [cm^-2 s^-1]:
     muons per second through 1 cm^2 of horizontal area (normalises sim/tabletop)."""
-    th = np.linspace(0.0, math.radians(ZEN_MAX_DEG), n_theta)
-    e = np.logspace(math.log10(E_WINDOW_GEV[0]), math.log10(E_WINDOW_GEV[1]), n_e)
-    phi_e = flux.flux_gaisser_guan(e[None, :], np.cos(th)[:, None])
-    i_e = np.sum(0.5 * (phi_e[:, 1:] + phi_e[:, :-1]) * np.diff(e)[None, :], axis=1)
-    g = 2.0 * math.pi * np.sin(th) * np.cos(th) * i_e
-    return float(np.sum(0.5 * (g[1:] + g[:-1]) * np.diff(th)))
+    del n_theta, n_e          # kept for call compatibility; flux.py owns the quadrature
+    return flux.flux_window_per_cm2_min(E_WINDOW_GEV, ZEN_MAX_DEG) / 60.0
 
 
 def detection_hours(r0: float, r1: float, z: float) -> float:

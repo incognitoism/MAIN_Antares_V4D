@@ -84,6 +84,13 @@ instrumentation version.
 
 ## 2. Exposure arithmetic and the tiered campaign
 
+> **Correction, 2026-12-15.** The generated spectrum integrates to 0.7683 muon·cm⁻²·min⁻¹
+> inside the generator window, not 1. The source plane therefore throws **6.37 × 10⁷**
+> primaries per day, not 8.29 × 10⁷, and every exposure in this section is 30 % longer
+> than printed (crossings per voxel column per day: about 15,600 at 9.77 %, not 20,300).
+> `scripts/estimate_campaign.py` and the sidecars use the corrected number; the figures
+> below are kept as written on 2026-10-20.
+
 Constants (all from the repo): source plane 2.4 m × 2.4 m ⇒ 8.29 × 10⁷ thrown primaries
 per day; six-plane acceptance 0.098 (measured, fast engine; Geant4 will be slightly lower);
 400 voxel columns; fast engine **8,700 μ/s/core** (measured, pure Python); Geant4

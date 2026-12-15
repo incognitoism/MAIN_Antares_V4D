@@ -19,8 +19,9 @@ Fast engine (measured ~8,700 mu/s per core in pure Python on a 2026 x86 core):
         --trajectories 300 --steps 12 --windows 8 --muons 10000000
 
 Besides cost the script prints what the campaign BUYS in detector exposure:
-equivalent livetime per window / per step (physics/flux.py: 1 muon/cm^2/min
-through the 2.4 m x 2.4 m source plane) and the number of six-plane
+equivalent livetime per window / per step (physics/flux.py: 0.768 muon/cm^2/min,
+the generated spectrum integrated over the generator window, through the
+2.4 m x 2.4 m source plane = 6.37e7 thrown per day) and the number of six-plane
 crossings per window / per voxel column (measured acceptance 9.8 %, fast
 engine, traj_0001_t00; override with --acceptance <six-plane fraction from
 scripts/measure_run.py> once Geant4 has been measured). Those two lines are the ones a monitoring claim
@@ -42,8 +43,11 @@ def fmt_h(hours: float) -> str:
 # Exposure bookkeeping (kept in sync with physics/flux.py and CONTRACTS.md section 1/5)
 SOURCE_HALF_MM = 1200.0
 SOURCE_AREA_CM2 = (2 * SOURCE_HALF_MM / 10.0) ** 2          # 57,600 cm^2
-FLUX_CM2_MIN = 1.0                                          # PDG rule of thumb
-THROWN_PER_DAY = SOURCE_AREA_CM2 * FLUX_CM2_MIN * 60 * 24   # ~8.3e7
+# Integral of the generated spectrum over the generated window (E 0.2-500 GeV,
+# zenith <= 70 deg): vega4d.physics.flux.flux_window_per_cm2_min(). Pinned to
+# flux.py by tests/test_measure_run.py. (Was 1.0, the PDG round number.)
+FLUX_CM2_MIN = 0.7682575599
+THROWN_PER_DAY = SOURCE_AREA_CM2 * FLUX_CM2_MIN * 60 * 24   # ~6.37e7
 SIX_PLANE_ACCEPTANCE = 0.098   # measured: fraction of thrown primaries crossing all 6 planes
 N_VOXEL_COLUMNS = 20 * 20
 

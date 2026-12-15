@@ -59,6 +59,14 @@ delay **≈18 years** even at i_corr = 10 µA/cm² with 90-day windows.
    safety-critical degradation mode.** This turns iteration 1's empirical
    "shower stream dominates" finding into a first-principles design argument.
 
+## Systematics table
+
+Started 2026-12-15; rows are added as each term is quantified.
+
+| Term | Default | Enters | How it is fixed | Status |
+|---|---|---|---|---|
+| Site flux normalisation (`site_normalisation`): true muon flux at the site over the Gaisser–Guan parameterisation inside the generator window (0.7683 cm⁻² min⁻¹) | 1.0 | Linearly in the muon count per window, so as 1/√ in every detection threshold and time; cancels in ratios of rates taken at one site | Baseline counting rate of the tabletop paddles (`docs/TABLETOP_PREDICTION.md`); later the detector's own six-plane rate | Not measured; ±10 % assumed |
+
 ## Assumptions / limits
 
 Gaussian MCS core (no Molière tail — real tails help large-change detection),

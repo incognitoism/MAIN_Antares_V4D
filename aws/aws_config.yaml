@@ -44,7 +44,7 @@ batch:
 
 # Defaults = the Geant4 GOLD tier (configs/campaign_gold_geant4.yaml). Batch is
 # the Geant4 tier only; the fast-engine bulk never goes through Batch.
-# 10 windows x 500,000 primaries per scene = 5e6 primaries (~1.4 h of detector
+# 10 windows x 500,000 primaries per scene = 5e6 primaries (~1.9 h of detector
 # exposure) per structure state, in Spot-friendly ~5.5 h children (at 25 mu/s).
 # Override per run: --campaign / --windows / --muons / --manifest.
 #   calibration blocks : --manifest data_full/scenes_calib/calib_manifest.json

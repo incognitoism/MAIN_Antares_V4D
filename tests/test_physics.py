@@ -165,10 +165,41 @@ class TestFlux:
         frac_plus = np.mean(pdg == -13)
         assert frac_plus == pytest.approx(1.27 / 2.27, abs=0.01)
 
+    def test_window_flux_is_the_integral_of_the_generators_own_spectrum(self):
+        # Independent Gauss-Legendre quadrature of flux_gaisser_guan (the function
+        # the sampler draws from) over the contract window.
+        x, w = np.polynomial.legendre.leggauss(200)
+        zen = np.deg2rad(flux.ZEN_MAX_DEG)
+        th, wt = 0.5 * zen * (x + 1), 0.5 * zen * w
+        total = 0.0
+        for lo, hi in ((0.2, 1.0), (1.0, 10.0), (10.0, 100.0), (100.0, 500.0)):
+            half = 0.5 * (np.log(hi) - np.log(lo))
+            e = np.exp(half * (x + 1) + np.log(lo))
+            f = flux.flux_gaisser_guan(e[None, :], np.cos(th)[:, None]) * e[None, :]
+            total += float((2 * np.pi * np.sin(th) * np.cos(th) * wt) @ (f @ (half * w)))
+        assert flux.E_RANGE_GEV == (0.2, 500.0)
+        assert flux.flux_window_per_cm2_min() == pytest.approx(total * 60.0, rel=1e-8)
+        assert flux.flux_window_per_cm2_min() == pytest.approx(0.76826, abs=1e-5)
+        # not the PDG round number, and not "about 95 %" of it
+        assert flux.flux_window_per_cm2_min() < 0.8
+        # a narrower window holds less
+        assert flux.flux_window_per_cm2_min((1.0, 500.0), 70.0) < flux.flux_window_per_cm2_min()
+
+    def test_sampler_window_fraction_matches_the_integral(self):
+        # fraction of sampled muons above 1 GeV == ratio of the two window integrals
+        rng = np.random.default_rng(11)
+        e, _ = flux.sample_energy_zenith(rng, 200_000)
+        expect = flux.flux_window_per_cm2_min((1.0, 500.0)) / flux.flux_window_per_cm2_min()
+        assert np.mean(e >= 1.0) == pytest.approx(expect, abs=0.005)
+
     def test_equivalent_livetime(self):
-        # 1 muon/cm^2/min: n = area -> exactly one minute
         area = (2 * 1200 / 10.0) ** 2  # contract source plane, cm^2
-        days = flux.equivalent_livetime_days(int(area), area)
-        assert days == pytest.approx(1.0 / (60 * 24))
+        per_day = flux.thrown_per_day(area)
+        assert per_day == pytest.approx(6.372e7, rel=1e-3)
+        assert flux.equivalent_livetime_days(int(per_day), area) == pytest.approx(1.0, rel=1e-6)
+        # explicit override, and the separate site normalisation
+        assert flux.equivalent_livetime_days(int(area), area, 1.0) == pytest.approx(1.0 / 1440)
+        assert flux.equivalent_livetime_days(1000, area, site_normalisation=1.1) == pytest.approx(
+            flux.equivalent_livetime_days(1000, area) / 1.1)
         with pytest.raises(ValueError):
             flux.equivalent_livetime_days(10, 0.0)

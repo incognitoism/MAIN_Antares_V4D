@@ -366,7 +366,33 @@ void testMonoMode() {
 
 }  // namespace
 
+// Livetime bookkeeping: the window integral of the generator's own spectrum.
+static void testWindowFlux() {
+  using vega4d::MuonSampler;
+  const double v = MuonSampler::windowFluxPerCm2Min();
+  // value of vega4d.physics.flux.flux_window_per_cm2_min() (same Simpson grid)
+  CHECK_NEAR(v, 0.7682575599055578, 1e-9);
+  // independent midpoint rule on a different grid: 0.1 %
+  const double pi = 3.14159265358979323846;
+  const int nT = 700, nE = 3000;
+  const double thMax = MuonSampler::kThetaMaxDeg * pi / 180.0;
+  const double uLo = std::log(MuonSampler::kEminGeV), uHi = std::log(MuonSampler::kEmaxGeV);
+  double sum = 0.0;
+  for (int i = 0; i < nT; ++i) {
+    const double th = (i + 0.5) * thMax / nT;
+    double inner = 0.0;
+    for (int j = 0; j < nE; ++j) {
+      const double e = std::exp(uLo + (j + 0.5) * (uHi - uLo) / nE);
+      inner += MuonSampler::dPhiDEdOmega(e, std::cos(th)) * e;
+    }
+    sum += 2.0 * pi * std::sin(th) * std::cos(th) * inner * (uHi - uLo) / nE;
+  }
+  CHECK_NEAR(sum * thMax / nT * 60.0, v, 1e-3 * v);
+  std::cout << "[flux] window integral " << v << " /cm^2/min OK\n";
+}
+
 int main() {
+  testWindowFlux();
   testSceneParsingAndValidation();
   testGeometryHelpers();
   testFluxFunction();

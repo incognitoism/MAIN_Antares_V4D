@@ -17,15 +17,26 @@ it to low energies and large zenith angles with
 This modified spectrum is what `flux_pdf` / `sample_energy_zenith` implement;
 it is the contract section 5 `gaisser_plane` generator spectrum.
 
-Livetime normalisation: the PDG-quoted integral intensity of muons on a
-horizontal surface at sea level is I ~ 1 muon / cm^2 / min ("rule of thumb",
-PDG review eq. 30.5 neighbourhood). `equivalent_livetime_days` uses exactly
-this round number: livetime = n_primaries / (source_area_cm2 * 1 cm^-2 min^-1).
-APPROXIMATION (documented per contract section 5): our generator only covers
-E in [e_min, e_max] and zenith <= zen_max (defaults 0.2-500 GeV, 70 deg),
-which contains the large majority (~95 %) of that integral; we deliberately
-keep the round-number normalisation instead of the truncated-acceptance
-integral so that livetimes are comparable across generator settings.
+Livetime normalisation (changed 2026-12-15): livetime is booked from the
+integral of the GENERATED spectrum over the GENERATED window,
+
+    flux_window = Int_{theta <= zen_max} dOmega cos(theta) Int_{e_min}^{e_max} Phi dE
+
+which is 0.7683 muons cm^-2 min^-1 for the contract window (E_total 0.2-500
+GeV, zenith <= 70 deg): `flux_window_per_cm2_min`. So
+livetime = n_primaries / (source_area_cm2 * flux_window * site_normalisation),
+and the 2.4 m x 2.4 m source plane throws 6.37e7 primaries per day
+(`thrown_per_day`).
+
+Earlier versions booked against the PDG round number 1 muon cm^-2 min^-1 and
+stated that the window holds "~95 %" of it. That was wrong: this
+parameterisation integrates to 0.77 inside the window, so every livetime was
+understated by 23 % (8.29e7 thrown per day was assumed).
+
+`site_normalisation` (default 1.0) is a SEPARATE factor: the ratio of the true
+muon flux at a site (altitude, latitude, solar cycle, overburden) to this
+parameterisation. It is a systematic, not something the generator knows; a
+baseline counting-rate measurement fixes it (docs/TABLETOP_PREDICTION.md).
 
 References
 ----------
@@ -46,8 +57,16 @@ __all__ = [
     "sample_energy_zenith",
     "sample_charge_pdg",
     "equivalent_livetime_days",
+    "flux_window_per_cm2_min",
+    "thrown_per_day",
+    "E_RANGE_GEV",
+    "ZEN_MAX_DEG",
     "MUON_CHARGE_RATIO",
 ]
+
+#: Generator window (contract section 5): total energy [GeV] and maximum zenith [deg].
+E_RANGE_GEV = (0.2, 500.0)
+ZEN_MAX_DEG = 70.0
 
 #: mu+ / mu- charge ratio (contract section 5).
 MUON_CHARGE_RATIO = 1.27
@@ -171,16 +190,79 @@ def sample_charge_pdg(rng: np.random.Generator, n: int, ratio: float = MUON_CHAR
     return np.where(rng.random(n) < p_plus, -13, 13).astype(np.int64)
 
 
-def equivalent_livetime_days(
-    n_primaries: int, source_area_cm2: float, flux_cm2_min: float = 1.0
-) -> float:
-    """Equivalent exposure implied by ``n_primaries`` on a horizontal source plane.
+_window_cache: dict[tuple, float] = {}
 
-    Uses the canonical sea-level integral intensity of ~1 muon cm^-2 min^-1 on a
-    horizontal surface (PDG rule of thumb). APPROXIMATION: the generator's finite
-    energy window and zenith cut are *not* deducted — see module docstring.
+# Composite-Simpson grid shared with the C++ twin (MuonSampler::windowFluxPerCm2Min).
+_N_THETA = 400      # intervals in theta
+_N_LOGE = 4000      # intervals in ln E
+
+
+def _simpson_weights(n_intervals: int) -> np.ndarray:
+    w = np.ones(n_intervals + 1)
+    w[1:-1:2] = 4.0
+    w[2:-1:2] = 2.0
+    return w / 3.0
+
+
+def flux_window_per_cm2_min(
+    e_range_gev: tuple[float, float] = E_RANGE_GEV, zen_max_deg: float = ZEN_MAX_DEG
+) -> float:
+    """Muons per cm^2 of HORIZONTAL area per minute inside the generator window.
+
+    Int dOmega cos(theta) Int Phi(E, theta) dE with `flux_gaisser_guan`, the
+    very function the sampler draws from; 0.7683 for the contract window.
+    """
+    key = (float(e_range_gev[0]), float(e_range_gev[1]), float(zen_max_deg))
+    if key not in _window_cache:
+        e_lo, e_hi, zen = key
+        if not (0.0 < e_lo < e_hi) or not (0.0 < zen <= 90.0):
+            raise ValueError(f"bad generator window {key}")
+        th = np.linspace(0.0, np.deg2rad(zen), _N_THETA + 1)
+        u = np.linspace(np.log(e_lo), np.log(e_hi), _N_LOGE + 1)
+        e = np.exp(u)
+        # dE = E du; d(Omega) cos(theta) = 2 pi sin(theta) cos(theta) d(theta)
+        f = flux_gaisser_guan(e[None, :], np.cos(th)[:, None]) * e[None, :]
+        inner = f @ _simpson_weights(_N_LOGE) * (u[1] - u[0])
+        g = 2.0 * np.pi * np.sin(th) * np.cos(th) * inner
+        _window_cache[key] = float(g @ _simpson_weights(_N_THETA) * (th[1] - th[0]) * 60.0)
+    return _window_cache[key]
+
+
+def thrown_per_day(
+    source_area_cm2: float,
+    e_range_gev: tuple[float, float] = E_RANGE_GEV,
+    zen_max_deg: float = ZEN_MAX_DEG,
+    site_normalisation: float = 1.0,
+) -> float:
+    """Primaries per day through a horizontal source plane of the given area."""
+    if source_area_cm2 <= 0:
+        raise ValueError("source_area_cm2 must be positive")
+    if site_normalisation <= 0:
+        raise ValueError("site_normalisation must be positive")
+    return (source_area_cm2 * flux_window_per_cm2_min(e_range_gev, zen_max_deg)
+            * site_normalisation * 1440.0)
+
+
+def equivalent_livetime_days(
+    n_primaries: int,
+    source_area_cm2: float,
+    flux_cm2_min: float | None = None,
+    *,
+    e_range_gev: tuple[float, float] = E_RANGE_GEV,
+    zen_max_deg: float = ZEN_MAX_DEG,
+    site_normalisation: float = 1.0,
+) -> float:
+    """Exposure implied by ``n_primaries`` thrown on a horizontal source plane.
+
+    Booked against the integral of the generated spectrum over the generated
+    window (`flux_window_per_cm2_min`), times ``site_normalisation``. Pass
+    ``flux_cm2_min`` only to override that integral with a measured value.
     """
     if source_area_cm2 <= 0:
         raise ValueError("source_area_cm2 must be positive")
-    minutes = n_primaries / (source_area_cm2 * flux_cm2_min)
+    if flux_cm2_min is None:
+        flux_cm2_min = flux_window_per_cm2_min(e_range_gev, zen_max_deg)
+    if flux_cm2_min <= 0 or site_normalisation <= 0:
+        raise ValueError("flux and site_normalisation must be positive")
+    minutes = n_primaries / (source_area_cm2 * flux_cm2_min * site_normalisation)
     return minutes / (60.0 * 24.0)

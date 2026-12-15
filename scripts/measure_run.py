@@ -35,10 +35,10 @@ LOWER_MASK = 0b111000
 SPECIES = {13: "mu-", -13: "mu+", 11: "e-", -11: "e+", 22: "gamma", 2112: "n", 2212: "p",
            211: "pi+", -211: "pi-"}
 
-# Source plane (CONTRACTS.md section 1) and the PDG rule of thumb used by flux.py;
+# Source plane (CONTRACTS.md section 1) and flux.flux_window_per_cm2_min();
 # only used when the sidecar carries no equivalent_livetime_days.
 _SOURCE_AREA_CM2 = 240.0 * 240.0
-_FLUX_CM2_MIN = 1.0
+_FLUX_CM2_MIN = 0.7682575599
 
 
 def _first(meta: dict, *names, default=None):
@@ -107,6 +107,7 @@ def measure(hits_path, meta_path, wall_seconds: float | None = None) -> dict:
         "n_hits_primary": int(len(prim)),
         "primary_hits_per_plane": {int(p): per_plane.get(p, 0) / n_thrown for p in UPPER + LOWER},
         "equivalent_livetime_days": float(livetime),
+        "thrown_per_day": meta.get("thrown_per_day"),
     }
     return out
 

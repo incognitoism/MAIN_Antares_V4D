@@ -78,6 +78,10 @@ def test_estimator_acceptance_flag():
                                "--trajectories", "6", "--steps", "12", "--windows", "10",
                                "--muons", "500000", *extra],
                               capture_output=True, text=True, check=True).stdout
+    est = _load("estimate_campaign")
+    from vega4d.physics import flux
+    assert est.FLUX_CM2_MIN == pytest.approx(flux.flux_window_per_cm2_min(), rel=1e-9)
+    assert est.THROWN_PER_DAY == pytest.approx(flux.thrown_per_day(est.SOURCE_AREA_CM2), rel=1e-9)
     assert "49,000 six-plane crossings" in run()
     out = run("--acceptance", "0.08")
     assert "40,000 six-plane crossings" in out and "--acceptance" in out

@@ -168,8 +168,14 @@ def simulate_scene(
             "engine": "fastsim",
             "generator": generator,
             "equivalent_livetime_days": flux.equivalent_livetime_days(
-                int(n_muons), source_area_cm2
+                int(n_muons), source_area_cm2,
+                e_range_gev=e_range_gev, zen_max_deg=zen_max_deg,
             ),
+            # livetime bookkeeping (flux.py): integral of the generated spectrum
+            # over the generated window, and the thrown-per-day it implies
+            "flux_window_per_cm2_min": flux.flux_window_per_cm2_min(e_range_gev, zen_max_deg),
+            "thrown_per_day": flux.thrown_per_day(source_area_cm2, e_range_gev, zen_max_deg),
+            "site_normalisation": 1.0,
             "schema_version": SCHEMA_VERSION,
             # informative extras (not required by the contract):
             "scene_id": sid,

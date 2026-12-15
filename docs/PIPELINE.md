@@ -61,25 +61,26 @@ engine run of `N` primaries (`windows.muons_per_window`) with seed
 
 A **window** is a slice of detector exposure: `N` primary muons thrown from
 the 2.4 × 2.4 m source plane at z = +2.5 m. Its equivalent wall-clock exposure
-is computed by `src/vega4d/physics/flux.py` (the single authority — the
-numbers below are the approximation it documents) and recorded in each
-sidecar as `equivalent_livetime_days`:
+is computed by `src/vega4d/physics/flux.py` (the single authority) and
+recorded in each sidecar as `equivalent_livetime_days`, next to the two
+numbers it is built from:
 
 ```
-equivalent_livetime_days ≈ n_primaries / R_gen
-R_gen = Φ_h × A_plane × f_acc
+equivalent_livetime_days = n_primaries / thrown_per_day
+thrown_per_day = flux_window_per_cm2_min × A_plane × site_normalisation × 1440
 ```
 
-- `Φ_h ≈ 1 muon·cm⁻²·min⁻¹`: sea-level integrated flux through a horizontal
-  surface (PDG rule of thumb; Gaisser 1990 spectrum with the Guan et al. 2015
-  low-energy modification, CONTRACTS.md §5).
-- `A_plane = (2 × 1200 mm)² = 5.76 × 10⁴ cm²` ⇒ `Φ_h × A_plane ≈ 8.3 × 10⁷`
-  muons/day through the generation plane.
-- `f_acc ≤ 1`: acceptance factor for the generator cuts (θ ≤ 70°,
-  E ∈ [0.2, 500] GeV) relative to the full-flux normalization — the exact
-  value and its derivation live in `flux.py`'s docstring.
+- `flux_window_per_cm2_min = 0.7683`: the generated spectrum (Gaisser 1990 with
+  the Guan et al. 2015 low-energy modification, CONTRACTS.md §5) integrated
+  over the generated window (θ ≤ 70°, E ∈ [0.2, 500] GeV) through a horizontal
+  surface. Until 2026-12-15 the round number 1 muon·cm⁻²·min⁻¹ was used
+  here, which understated every livetime by 23 %.
+- `A_plane = (2 × 1200 mm)² = 5.76 × 10⁴ cm²` ⇒ **6.37 × 10⁷** muons/day
+  through the generation plane (was quoted as 8.3 × 10⁷).
+- `site_normalisation = 1.0`: true flux at a site over this parameterisation;
+  a systematic, measured by a baseline counting rate, kept separate.
 
-So 20,000 primaries correspond to **O(10 s)** of real exposure per window —
+So 20,000 primaries correspond to **27 s** of real exposure per window —
 demo-scale statistics. Interpretation for change detection ("films"): the `K`
 windows of step `t` are `K` consecutive equal exposure slices taken while the
 structure is frozen in state `t`; the `[T, W]` axes of `traj_{id}.h5` are the

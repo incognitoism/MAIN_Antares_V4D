@@ -66,6 +66,30 @@ double MuonSampler::dPhiDEdOmega(double eGeV, double cosTheta) {
   return 0.14 * std::pow(eEff, -2.7) * (pion + kaon);
 }
 
+double MuonSampler::windowFluxPerCm2Min() {
+  static const double value = [] {
+    const int nTheta = 400, nLogE = 4000;  // intervals (even): composite Simpson
+    const double pi = 3.14159265358979323846;
+    const double thMax = kThetaMaxDeg * pi / 180.0;
+    const double uLo = std::log(kEminGeV), uHi = std::log(kEmaxGeV);
+    const double dTh = thMax / nTheta, dU = (uHi - uLo) / nLogE;
+    auto weight = [](int i, int n) { return (i == 0 || i == n) ? 1.0 : (i % 2 ? 4.0 : 2.0); };
+    double outer = 0.0;
+    for (int it = 0; it <= nTheta; ++it) {
+      const double th = it * dTh, c = std::cos(th);
+      double inner = 0.0;
+      for (int ie = 0; ie <= nLogE; ++ie) {
+        const double e = std::exp(uLo + ie * dU);
+        inner += weight(ie, nLogE) * dPhiDEdOmega(e, c) * e;  // dE = E du
+      }
+      inner *= dU / 3.0;
+      outer += weight(it, nTheta) * 2.0 * pi * std::sin(th) * c * inner;
+    }
+    return outer * dTh / 3.0 * 60.0;
+  }();
+  return value;
+}
+
 MuonSampler::MuonSampler(GeneratorMode mode, std::uint64_t seed)
     : mode_(mode), rng_(seed) {
   cosMin_ = std::cos(kThetaMaxDeg * kPi / 180.0);

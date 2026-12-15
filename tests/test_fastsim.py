@@ -277,9 +277,13 @@ class TestEngine:
             assert meta_a["engine"] == "fastsim"
             assert meta_a["schema_version"] == "0.1.0"
             assert meta_a["n_primaries"] == 300
-            # 1 muon/cm^2/min on the 240x240 cm source plane
+            # booked against the generated spectrum's own window integral
+            from vega4d.physics import flux as _flux
+            assert meta_a["flux_window_per_cm2_min"] == pytest.approx(_flux.flux_window_per_cm2_min())
+            assert meta_a["thrown_per_day"] == pytest.approx(240.0 * 240.0 * 0.7682575599 * 1440)
+            assert meta_a["site_normalisation"] == 1.0
             assert meta_a["equivalent_livetime_days"] == pytest.approx(
-                300 / (240.0 * 240.0) / (60 * 24)
+                300 / meta_a["thrown_per_day"]
             )
 
     def test_windows_differ(self, tmp_path):

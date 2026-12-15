@@ -1,8 +1,8 @@
 # TIER A — GEANT4 "GOLD" CALIBRATION SET — vega4d_gold_v1  (runs on AWS Batch)
 #
 # Purpose: physics, not statistics. Geant4 cannot buy monitoring-scale
-# exposure (one 30-day window through the 2.4 m plane is ~2.5e9 primaries;
-# at ~25 mu/s/core that is ~28,000 core-hours PER WINDOW). So Geant4 is used
+# exposure (one 30-day window through the 2.4 m plane is ~1.9e9 primaries;
+# at ~25 mu/s/core that is ~21,000 core-hours PER WINDOW). So Geant4 is used
 # where the fast engine is weakest and its output calibrates the fast engine,
 # which then carries the bulk tier:
 #   1. secondary-shower yields per material (fastsim/secondaries.py is an
@@ -20,7 +20,7 @@
 #   python3 scripts/make_calibration_scenes.py --out data_full/scenes_calib
 #
 # Exposure design: 10 windows x 500,000 primaries = 5e6 primaries per scene
-# (1.4 h of detector exposure, ~1,200 six-plane crossings per voxel column).
+# (1.9 h of detector exposure, ~1,200 six-plane crossings per voxel column).
 # Small windows on purpose: ~5.6 h per child at 25 mu/s keeps each child
 # well inside the 12 h timeout and cheap to lose to a Spot reclamation.
 # Budget: 720 children, ~4,000-6,000 core-h -> ~$60-180 on Graviton Spot IF the

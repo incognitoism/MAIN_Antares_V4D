@@ -51,11 +51,12 @@ vega4d_sim --scene data/scenes/traj_0001_t05.json \
   spectrum variable is the muon **total** energy; the gun receives the
   corresponding kinetic energy. `mono4gev_vertical` fixes E_kin = 4 GeV,
   direction (0,0,−1) (paper-1 compatibility), same charge ratio.
-- **Livetime** (§5/§6): `equivalent_livetime_days = n_primaries / (I₀·A·1440)`
-  with I₀ = 1 muon·cm⁻²·min⁻¹ (PDG rule of thumb through a horizontal surface)
-  and A = (2×1200 mm)² = 57 600 cm². The θ ≤ 70°, E ∈ [0.2, 500] GeV window
-  covers the large majority of that integral; the residual acceptance
-  difference is absorbed into I₀ (same convention as `physics/flux.py`).
+- **Livetime** (§5/§6): `equivalent_livetime_days = n_primaries / thrown_per_day`,
+  `thrown_per_day = F·A·1440` with F = `MuonSampler::windowFluxPerCm2Min()` =
+  0.7683 muon·cm⁻²·min⁻¹ (the generated spectrum integrated over θ ≤ 70°,
+  E ∈ [0.2, 500] GeV through a horizontal surface) and A = (2×1200 mm)² =
+  57 600 cm², i.e. 6.37 × 10⁷ per day. Same value as `physics/flux.py`; both
+  are written to the sidecar with `site_normalisation` (1.0).
 - **Wet block**: `world.material == "CONCRETE"` with
   `moisture_saturation ≥ 0.5` selects `CONCRETE_WET` (2.40 g/cm³, 95.8/4.2
   concrete/water by mass); otherwise the named §2 material is used as-is.

@@ -4,7 +4,7 @@
 # 12-trajectory slice of the existing scene set, overnight on a laptop:
 #   12 traj (2 per kind) x 12 steps x 4 windows x 1,000,000 primaries
 #   = 5.8e8 primaries -> ~18 core-h at ~8,700 mu/s (fast engine)
-#   1,000,000 thrown = 17 min of exposure per window, ~1.2 h per step.
+#   1,000,000 thrown = 23 min of exposure per window, ~1.5 h per step.
 # Commands: docs/AWS_LAUNCH_RUNBOOK.md, step 3 (pilot). Figure 1 "the rebar
 # cancels" is produced from this tier.
 schema_version: "0.1.0"

@@ -37,6 +37,12 @@ class RunAction : public G4UserRunAction {
   // Livetime represented by nPrimaries generated muons, in days (exposed for
   // reuse/testing). See the implementation comment for the approximation.
   static double equivalentLivetimeDays(long long nPrimaries);
+  // Primaries per day through the source plane: area x
+  // MuonSampler::windowFluxPerCm2Min() x kSiteNormalisation x 1440.
+  static double thrownPerDay();
+  // True site flux over the parameterisation; a systematic, not a generator
+  // property. Written to the sidecar so analyses can rescale.
+  static constexpr double kSiteNormalisation = 1.0;
 
   // Path of the sidecar meta file for a given hits path: replaces a trailing
   // ".csv.gz" with ".meta.json" (contract §6 naming), else appends it.

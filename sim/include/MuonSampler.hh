@@ -85,6 +85,12 @@ class MuonSampler {
   // Differential flux dN/(dE dOmega) in cm^-2 s^-1 sr^-1 GeV^-1; eGeV is the
   // muon total energy, cosTheta the zenith cosine at the surface.
   static double dPhiDEdOmega(double eGeV, double cosTheta);
+  // Muons per cm^2 of horizontal area per minute inside the generator window:
+  // Int dOmega cos(theta) Int dPhiDEdOmega dE over E in [kEminGeV, kEmaxGeV],
+  // theta <= kThetaMaxDeg (composite Simpson, same grid as
+  // vega4d.physics.flux.flux_window_per_cm2_min). 0.7683 for the contract
+  // window. Livetime is booked against THIS, not against 1 cm^-2 min^-1.
+  static double windowFluxPerCm2Min();
 
   // --- contract constants (§5, §1) -------------------------------------------
   static constexpr double kEminGeV = 0.2;
