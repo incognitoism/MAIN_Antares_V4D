@@ -5,6 +5,16 @@ import numpy as np
 import pytest
 
 from vega4d.theory import (
+    ACCEPTANCE_FASTSIM,
+    ACCEPTANCE_GEANT4,
+    Z_ALPHA_DEFAULT,
+    Z_BETA_DEFAULT,
+    crossings_per_column_per_day,
+    lambda_column,
+    min_detectable_rate,
+    min_detectable_step,
+    sigma_delta_lambda,
+    z_alpha,
     crlb_sigma_lambda,
     delta_lambda_layer,
     delta_lambda_rust,
@@ -64,7 +74,7 @@ def test_rust_contrast_sign_and_balance():
 def test_zscore_and_threshold_consistency():
     n = muons_per_voxel_column(window_days=7.0)
     thr = min_detectable_dlambda(n)
-    assert zscore_change(thr, n) == pytest.approx(3.0 + 1.2816, rel=1e-9)
+    assert zscore_change(thr, n) == pytest.approx(Z_ALPHA_DEFAULT + Z_BETA_DEFAULT, rel=1e-9)
 
 
 def test_detection_delay_monotonicity():
@@ -78,7 +88,87 @@ def test_detection_delay_monotonicity():
     assert d90 <= d30 + 90.0
     # a delamination-scale layer is detectable, and a detectable delay exists
     n = muons_per_voxel_column(30.0)
-    assert zscore_change(abs(delta_lambda_layer(18.0, "AIR")), n) > 3.0
+    assert zscore_change(abs(delta_lambda_layer(18.0, "AIR")), n) > Z_ALPHA_DEFAULT + Z_BETA_DEFAULT
+
+
+# --- prompt A step 4: family-wise level, exposure constant, static density ------
+
+def test_z_alpha_is_family_wise():
+    assert z_alpha(0.05, 88_000) == pytest.approx(4.87, abs=0.005)
+    assert Z_ALPHA_DEFAULT == z_alpha() == z_alpha(0.05, 8000 * 11, "one", "bonferroni")
+    from scipy.stats import norm
+    assert norm.sf(z_alpha(0.05, 88_000)) * 88_000 == pytest.approx(0.05)   # Bonferroni, one-sided
+    assert z_alpha(0.05, 88_000, sided="two") == pytest.approx(5.00, abs=0.005)
+    assert z_alpha(0.05, 88_000, method="sidak") < z_alpha(0.05, 88_000)    # Sidak is slightly looser
+    assert z_alpha(0.05, 1) == pytest.approx(1.6449, abs=1e-4)
+    assert z_alpha(0.05, 8000) < z_alpha(0.05, 88_000) < z_alpha(0.01, 88_000)
+    with pytest.raises(ValueError):
+        z_alpha(0.05, 10, sided="both")
+
+
+def test_crossings_per_column_per_day_from_the_fixed_flux():
+    from vega4d.physics import flux
+    from vega4d.theory import bound
+
+    thrown = flux.thrown_per_day(57600.0)
+    assert thrown == pytest.approx(6.37e7, rel=2e-3)
+    assert bound.SOURCE_AREA_CM2 == 57600.0
+    # one constant, imported: the bound is exactly flux x acceptance / 400 columns
+    assert crossings_per_column_per_day() == pytest.approx(thrown * 0.093 / 400, rel=1e-12)
+    assert ACCEPTANCE_GEANT4 == 0.093 and ACCEPTANCE_FASTSIM == 0.0977
+    assert crossings_per_column_per_day() == pytest.approx(14_800, rel=0.01)
+    assert crossings_per_column_per_day(ACCEPTANCE_FASTSIM) == pytest.approx(15_560, rel=0.01)
+    assert crossings_per_column_per_day(site_normalisation=0.9) == pytest.approx(
+        0.9 * crossings_per_column_per_day())
+    assert muons_per_voxel_column(30.0) == pytest.approx(30.0 * crossings_per_column_per_day())
+    import inspect
+    assert "flux_per_cm2_min" not in inspect.signature(muons_per_voxel_column).parameters
+    assert "flux_per_cm2_min" not in inspect.signature(detection_delay_days).parameters
+
+
+def test_bound_degrades_monotonically_with_static_density():
+    n = muons_per_voxel_column(30.0)
+    lams = [lambda_concrete_column() * f for f in (0.5, 1.0, 1.4, 2.0, 3.0)]
+    thr = [min_detectable_dlambda(n, Lambda_path=L) for L in lams]
+    assert all(b > a for a, b in zip(thr, thr[1:]))
+    assert thr[3] == pytest.approx(2.0 * thr[1])           # linear in the static density
+    # a column through the cage carries more static density than plain concrete
+    bar_column = np.full(20, 1.0 / 11.55)
+    bar_column[:] += (1.0 / 1.759 - 1.0 / 11.55) * (np.pi * 15.0 ** 2 / 4) / 50.0 ** 2
+    assert lambda_column(np.full(20, 1.0 / 11.55)) == pytest.approx(lambda_concrete_column(), rel=2e-3)
+    assert lambda_column(bar_column) > 1.3 * lambda_concrete_column()
+    assert min_detectable_dlambda(n, Lambda_path=lambda_column(bar_column)) > 1.3 * thr[1]
+
+
+def test_variance_uses_total_density_not_only_static():
+    n, L = 1.0e5, lambda_concrete_column()
+    s0 = sigma_delta_lambda(n, 50.0, L)
+    assert s0 == pytest.approx(math.sqrt(2.0) * crlb_sigma_lambda(n, 50.0, L))
+    assert sigma_delta_lambda(n, 50.0, L, d_Lambda=+1.0) > s0 > sigma_delta_lambda(n, 50.0, L, d_Lambda=-1.0)
+    # self-consistent thresholds: a deficit is slightly easier, an excess slightly harder
+    lo, mid, hi = (min_detectable_dlambda(n, Lambda_path=L, sign=sg) for sg in (-1, 0, +1))
+    assert lo < mid < hi and hi / lo < 1.05
+    assert lo == pytest.approx(
+        Z_ALPHA_DEFAULT * s0 + Z_BETA_DEFAULT * sigma_delta_lambda(n, 50.0, L, d_Lambda=-50.0 * lo),
+        rel=1e-9)
+
+
+def test_rate_law_and_step_law_slopes():
+    for T in (90.0, 365.0, 1500.0):
+        assert math.log2(min_detectable_rate(2 * T) / min_detectable_rate(T)) == pytest.approx(-1.5)
+        assert math.log2(min_detectable_step(2 * T) / min_detectable_step(T)) == pytest.approx(-0.5)
+    # the step law is the two-epoch bound with half the record in each epoch
+    assert min_detectable_step(60.0) == pytest.approx(
+        min_detectable_dlambda(muons_per_voxel_column(30.0)))
+    # more static density, larger minimum rate
+    assert min_detectable_rate(365.0, Lambda_path=12.0) > min_detectable_rate(365.0)
+
+
+def test_rust_contrast_bar_share():
+    from vega4d.scenes.degradation import rust_radius_from_volume_balance
+    rr = rust_radius_from_volume_balance(15.0, 14.5, 3.0)
+    assert delta_lambda_rust(15.0, 14.5, rr, bar_share=0.25) == pytest.approx(
+        0.25 * delta_lambda_rust(15.0, 14.5, rr))
 
 
 # --- Monte-Carlo closure (fast engine, mono 4 GeV) -------------------------------

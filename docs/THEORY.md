@@ -16,11 +16,57 @@ false-alarm z_α and power z_β is
 
     Δλ_min = (z_α+z_β)·√2·Λ/(ℓ√N)
 
-**Differential cancellation:** any static contribution s to the observed
-variance (misalignment, resolution, spectrum bias: σ²_obs = k²Λ + s) drops
-out of the between-epoch difference, since ΔE[θ²] = k²ℓ·Δλ_v is independent
-of s. This is the formal reason monitoring is easier than imaging — the rebar
-cage, the detector, and the spectrum are all "s".
+with Λ the **static** path-integrated density (`Lambda_path`, an explicit
+input; `lambda_column` builds it from a voxel column of the ground truth).
+When the change itself is not small against Λ the later epoch's variance
+uses Λ + ℓ·Δλ (`min_detectable_dlambda(..., sign=±1)`, a 1–2 % effect here).
+
+**Cancellation, stated precisely.** Write the observed variance as
+σ²_obs = k²(Λ_static + ℓ·Δλ_v) + s, where Λ_static is everything on the path
+that does not change (concrete, the rebar cage, a static honeycomb) and s is
+any static additive term (detector resolution, misalignment, spectrum bias).
+
+- **In the mean the static terms cancel exactly:** the between-epoch
+  difference E[θ²]₁ − E[θ²]₀ = k²ℓ·Δλ_v contains neither Λ_static nor s.
+- **In the variance they do not cancel:** each epoch's estimate has standard
+  deviation Λ_total/(ℓ√N) with Λ_total = Λ_static + s/k² (+ the change), so
+  the noise of the difference is set by the total density on the path. A
+  column through a bar (Λ = 12.06 against 8.66 for plain concrete) needs
+  1.94× the exposure for the same change although the bar never changes; a
+  static resolution term equal to k²Λ doubles the threshold
+  (`audit_probes/probe_bound_mc.py`).
+
+This is the formal reason monitoring is easier than imaging — the cage, the
+detector and the spectrum bias no longer appear as signal — and also its
+limit: they still set the noise.
+
+**Multiplicity.** z_α is family-wise: z_α = Φ⁻¹(1 − α/m), Bonferroni over
+m = n_voxels × n_frames. Default α = 0.05, m = 8,000 × 11 = 88,000:
+**z_α = 4.87** (Šidák 4.86). The test is one-sided: the direction of the
+change is fixed by the degradation kind (air and rust lower the scattering
+density, moisture raises it) and the detectors alarm in that direction; a
+detector that alarms on either sign needs the two-sided value, 5.00
+(`z_alpha(sided="two")`). At the old z = 3 a stable structure would have
+raised about 119 false alarms over the 88,000 tests.
+
+**Exposure.** Crossings per voxel column per day = thrown-per-day ×
+six-plane acceptance / 400 columns, with thrown-per-day = 6.372×10⁷ imported
+from `vega4d.physics.flux` (the integral of the generated spectrum over the
+generated window, 0.7683 cm⁻² min⁻¹, × the 57,600 cm² source plane) and the
+acceptance an explicit parameter: **14,815 per column per day at the Geant4
+acceptance 0.093** (the default), 15,564 at the fast engine's 0.0977. It is
+the mean over the 400 columns.
+
+**Two sequential laws** (continuous exposure at a constant rate r per column
+per day, σ₁ = Λ/ℓ the per-crossing standard deviation):
+
+    step law:  Δλ_min(T) = (z_α+z_β)·2σ₁/√(rT)          ∝ T^(−1/2)
+    rate law:  (dλ/dt)_min(T) = (z_α+z_β)·σ₁·√(12/(rT³))  ∝ T^(−3/2)
+
+(`min_detectable_step`, `min_detectable_rate`; the rate law is the variance
+of a least-squares slope.) In plain concrete: a rate of 1.6×10⁻³ /mm/yr is
+resolvable after one year of exposure, 5.6×10⁻⁴ after two, 1.4×10⁻⁴ after
+five.
 
 ## Monte-Carlo closure (fast engine, mono 4 GeV, 24k primaries × 3 runs)
 
@@ -62,30 +108,66 @@ These are findings, not yet fixed in the fast engine.
    Geant4, 4.8 in the fast engine (a factor 40). The fast engine's secondary
    model stays a placeholder; fitting it (WP1.4) is off the critical path.
 
-## Headline numbers (voxel level, Φ=1 μ/cm²/min, acceptance 0.09, z_α=3, z_β=1.28)
+## Headline numbers (voxel level)
+
+Recomputed 2026-12-15 (prompt A step 4): 14,815 crossings per column per day
+(thrown 6.372×10⁷/day × Geant4 acceptance 0.093 / 400), z_α = 4.87
+(5 % family-wise over 88,000 tests, one-sided), z_β = 1.28, plain concrete
+column Λ = 8.66. "Window" is days of exposure per epoch.
 
 | window | N per voxel column | min Δλ [1/mm] | z of 18 mm delamination |
 |---|---|---|---|
-| 7 d | 22,680 | 7.0×10⁻³ | 1.9 |
-| 30 d | 97,200 | 3.4×10⁻³ | **4.0** |
-| 90 d | 291,600 | 1.9×10⁻³ | **6.9** |
+| 7 d | 103,708 | 4.67×10⁻³ | 4.1 |
+| 30 d | 444,463 | 2.26×10⁻³ | **8.5** |
+| 90 d | 1,333,390 | 1.30×10⁻³ | **14.7** |
 
-Rust (Faraday kinetics, single voxel, scattering channel only): detection
-delay **≈18 years** even at i_corr = 10 µA/cm² with 90-day windows.
+An 18 mm air layer (Δλ = −3.12×10⁻³ /mm) reaches z_α + z_β = 6.15 with
+233,500 crossings per epoch: **15.8 days of exposure per epoch** in plain
+concrete, 30.6 days in a column through a bar.
+
+Rust (Faraday kinetics, single voxel, scattering channel only, rv = 3,
+i_corr = 10 µA/cm²): detection delay **12.1 years** with 90-day windows and
+6.0 years with 365-day windows for a bar centred in a voxel column. In the
+Vega-4D geometry every bar axis lies on a voxel corner, so each column holds
+a quarter of the bar (`bar_share = 0.25`): **59 years** and 25 years.
+
+~~Superseded, kept for the record (as computed before 2026-12-15 with
+Φ = 1 μ/cm²/min × 25 cm² × acceptance 0.09 = 3,240 per column per day and a
+per-voxel z_α = 3):~~
+
+| window | ~~N per voxel column~~ | ~~min Δλ [1/mm]~~ | ~~z of 18 mm delamination~~ |
+|---|---|---|---|
+| 7 d | ~~22,680~~ | ~~7.0×10⁻³~~ | ~~1.9~~ |
+| 30 d | ~~97,200~~ | ~~3.4×10⁻³~~ | ~~4.0~~ |
+| 90 d | ~~291,600~~ | ~~1.9×10⁻³~~ | ~~6.9~~ |
+
+~~Rust: detection delay ≈18 years even at i_corr = 10 µA/cm² with 90-day
+windows.~~
+
+What moved: the count per column per day is 4.57× the old figure (the old
+one multiplied a flux through one 25 cm² column by an acceptance defined for
+the 57,600 cm² source plane), which lowers every threshold by 2.14×; the
+family-wise z raises it by 6.15/4.28 = 1.44×. Net: thresholds are 0.67× the
+old ones at the same window. Against the interim figure of 20,300 crossings
+(1 μ/cm²/min livetime, fast-engine acceptance) they are 1.17× higher.
 
 ## The physics argument this hands the paper
 
 1. **Macro-defects are monitorable on operational timescales** — an 18 mm
-   delamination clears z=4 within one month of passive exposure.
+   delamination reaches 90 % power at a 5 % family-wise false-alarm level
+   with about 16 days of exposure per epoch (31 under a bar).
 2. **Scattering is nearly blind to early corrosion**: rust replacing steel is
-   an almost scattering-neutral swap (Δλ per corroding voxel ~6.6×10⁻⁴/mm
-   after 10 yr at 10 µA/cm² — 3× below the 90-day threshold). Spatial
-   aggregation over the corroding band (~11 voxels × 4 bars in the demo
-   scene) buys ~√44 ≈ 6.6× in threshold, pulling detection to ~3–5 yr — still
-   slow. **Hence the secondary-shower (Z-sensitive) channel is not an
-   optional extra; it is the only plausible near-term signal for the most
-   safety-critical degradation mode.** This turns iteration 1's empirical
-   "shower stream dominates" finding into a first-principles design argument.
+   an almost scattering-neutral swap. After 10 yr at 10 µA/cm² the per-voxel
+   Δλ is −1.1×10⁻³ /mm for a bar centred in a column and −2.8×10⁻⁴ /mm for
+   the corner-sited bars of Vega-4D, against a 90-day threshold of
+   1.3×10⁻³ /mm: at or below threshold after a decade of the fastest
+   corrosion in the model. Spatial aggregation over the corroding band
+   (~11 voxels × 4 bars in the demo scene) buys ~√44 ≈ 6.6× in threshold
+   before its own multiplicity is paid for — still years. **Hence the
+   secondary-shower (Z-sensitive) channel is not an optional extra; it is
+   the only plausible near-term signal for the most safety-critical
+   degradation mode.** This turns iteration 1's empirical "shower stream
+   dominates" finding into a first-principles design argument.
 
 ## Systematics table
 

@@ -1,22 +1,35 @@
 """Detectability theory for muographic change detection (paper contribution C2)."""
 from .bound import (
+    ACCEPTANCE_FASTSIM,
+    ACCEPTANCE_GEANT4,
+    ALPHA_DEFAULT,
+    N_TESTS_DEFAULT,
     Z_ALPHA_DEFAULT,
     Z_BETA_DEFAULT,
     crlb_sigma_lambda,
+    crossings_per_column_per_day,
     delta_lambda_layer,
     delta_lambda_rust,
     detection_delay_days,
     lam,
+    lambda_column,
     lambda_concrete_column,
     min_detectable_dlambda,
+    min_detectable_rate,
+    min_detectable_step,
     muons_per_voxel_column,
     rust_detection_delay_days,
+    sigma_delta_lambda,
+    z_alpha,
     zscore_change,
 )
 
 __all__ = [
+    "ACCEPTANCE_FASTSIM", "ACCEPTANCE_GEANT4", "ALPHA_DEFAULT", "N_TESTS_DEFAULT",
     "Z_ALPHA_DEFAULT", "Z_BETA_DEFAULT", "crlb_sigma_lambda",
-    "delta_lambda_layer", "delta_lambda_rust", "detection_delay_days",
-    "lam", "lambda_concrete_column", "min_detectable_dlambda",
-    "muons_per_voxel_column", "rust_detection_delay_days", "zscore_change",
+    "crossings_per_column_per_day", "delta_lambda_layer", "delta_lambda_rust",
+    "detection_delay_days", "lam", "lambda_column", "lambda_concrete_column",
+    "min_detectable_dlambda", "min_detectable_rate", "min_detectable_step",
+    "muons_per_voxel_column", "rust_detection_delay_days", "sigma_delta_lambda",
+    "z_alpha", "zscore_change",
 ]
