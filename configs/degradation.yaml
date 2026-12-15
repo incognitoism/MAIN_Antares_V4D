@@ -67,9 +67,9 @@ moisture:
   min_depth_mm: 1.0                 # omit the wet box below this depth
 
 honeycomb:
-  # Casting defect, present from t=0, static (contract §7); optional slow
-  # secondary moisture ingress through the porous region.
+  # Casting defect, present from t=0, strictly static (contract §7): the
+  # stable control with a large defect. No time-varying process; the former
+  # secondary moisture ingress was removed on 2026-12-15 (a config that sets
+  # secondary_moisture_prob > 0 is refused).
   half_mm_range: [60.0, 180.0]      # semi-axes / half-extents, mm
   center_mm_range: [-250.0, 250.0]
-  secondary_moisture_prob: 0.5
-  secondary_D_range_m2_s: [1.0e-11, 8.0e-11]

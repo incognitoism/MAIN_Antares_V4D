@@ -89,6 +89,34 @@ def test_moisture_trajectory_grows_and_honeycomb_static():
         assert honeys[0].half_mm == hc[0].defects[-1].half_mm
 
 
+def test_honeycomb_static_is_strictly_static():
+    """Prompt A step 5: no time-varying process of any kind, for any seed."""
+    import numpy as np
+    from vega4d.scenes.cli import trajectory_seeds
+    from vega4d.scenes.labels import extended_ground_truth
+    from vega4d.scenes.trajectories import trajectory_ground_truth
+
+    seeds = trajectory_seeds(42600907, 300)
+    for i in range(4, 300, 6)[:12]:           # honeycomb_static slots of the full campaign
+        info = {}
+        sc = generate_trajectory("honeycomb_static", seeds[i], kinetics_out=info)
+        assert all(s.defects == sc[0].defects and s.rebar == sc[0].rebar
+                   and s.world == sc[0].world for s in sc)
+        assert len(sc[0].defects) == 1 and sc[0].defects[0].type == "honeycomb"
+        assert info["t_onset_days"] is None and info["onset_days"] == {}
+    gt = list(trajectory_ground_truth(sc))
+    assert not any(g[2].any() for g in gt)                       # change_from_prev
+    gtx = extended_ground_truth(sc, [g[1] for g in gt])
+    for g in gtx:
+        for k in ("change_since_t0", "change_geometric", "change_chemical", "dvol_frac",
+                  "d_scat_density_per_cm", "d_zeff"):
+            assert not g[k].any(), k
+    assert (gt[0][1] == 1).sum() > 0                             # the defect is there
+    with pytest.raises(ValueError, match="strictly static"):
+        generate_trajectory("honeycomb_static", 1,
+                            params={"honeycomb": {"secondary_moisture_prob": 0.5}})
+
+
 # --- determinism -----------------------------------------------------------------
 
 

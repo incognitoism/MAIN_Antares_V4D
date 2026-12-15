@@ -116,7 +116,7 @@ event_id,plane_id,track_id,parent_id,pdg,is_primary,x_mm,y_mm,z_mm,px_MeV,py_MeV
 - Chloride ingress: C(x,t) = Cs·erfc(x/(2√(D·t))), D_ref = 1×10⁻¹² m²/s (moisture-scaled); initiation when C ≥ 0.4 % wt cement at bar cover depth (Tuutti initiation phase).
 - Propagation: radius loss from Faraday's law, 11.6 µm/yr per µA/cm², i_corr ∈ [0.1, 10] µA/cm²; rust volume expansion ratio r_v ∈ [2.0, 4.0] ⇒ `r_rust` from volume balance: π(r_rust²−r_s²) = (r_v−1)·π(r₀²−r_s²) per unit length (r₀ = original radius, r_s = current steel radius).
 - Delamination onset: when rust annulus thickness exceeds a threshold (hoop-stress proxy), spawn a thin box defect at cover depth; lateral logistic growth.
-- Honeycomb: present from t=0 (casting defect), static. Crack: linear→logistic half-length growth. Moisture: erfc front from an exposed face.
+- Honeycomb (`honeycomb_static`): casting defect present from t=0, **strictly static** — every state of the trajectory has identical geometry and all change labels are zero; it is the stable control with a large defect (no secondary moisture since 2026-12-15). Crack: linear→logistic half-length growth. Moisture: erfc front from an exposed face.
 - Trajectory sampler: T steps (default 12) over `t_span_days` (default 3650); per-trajectory kinetics sampled deterministically from `seed`.
 
 ## 8. Feature tensors (`vega4d.features`) — paper-1 compatible

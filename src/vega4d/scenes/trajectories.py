@@ -18,8 +18,9 @@ Kinds:
   * ``crack``           — thin tilted AIR box with logistic half-length growth.
   * ``moisture``        — CONCRETE_WET box advancing from a face with the
                           erfc front depth.
-  * ``honeycomb_static``— casting defect present from t=0 (static), plus an
-                          optional slow secondary moisture ingress.
+  * ``honeycomb_static``— casting defect present from t=0, strictly static:
+                          every state has the same geometry (the stable
+                          control with a large defect).
   * ``healthy``         — pristine block at every step (control).
 
 Ambiguities resolved (also see geometry.py):
@@ -116,8 +117,6 @@ DEFAULT_PARAMS: dict[str, Any] = {
     "honeycomb": {
         "half_mm_range": [60.0, 180.0],
         "center_mm_range": [-250.0, 250.0],
-        "secondary_moisture_prob": 0.5,
-        "secondary_D_range_m2_s": [1.0e-11, 8.0e-11],
     },
 }
 
@@ -405,39 +404,35 @@ def _gen_moisture(rng, trajectory_id, seed, T, t_span_days, p, info) -> list[Sce
 
 
 def _gen_honeycomb_static(rng, trajectory_id, seed, T, t_span_days, p, info) -> list[Scene]:
+    """Strictly static control: one casting defect, identical at every state.
+
+    Until 2026-12-15 half of these trajectories also carried a moving
+    "secondary" moisture front (``honeycomb.secondary_moisture_prob`` = 0.5),
+    which made 24 of the 50 controls of the full campaign change. The kind
+    now has no time-varying process at all; a config that still asks for one
+    is refused. The honeycomb itself is drawn exactly as before (shape,
+    centre, half-extents: the first seven draws of the trajectory's rng)."""
     ph = p["honeycomb"]
+    if float(ph.get("secondary_moisture_prob", 0.0)) != 0.0:
+        raise ValueError(
+            "honeycomb_static is strictly static: honeycomb.secondary_moisture_prob "
+            "must be absent or 0 (use the 'moisture' kind for a moving front)")
     shape = "ellipsoid" if rng.uniform() < 0.5 else "box"
     center = tuple(_uniform(rng, ph["center_mm_range"]) for _ in range(3))
     half = tuple(_uniform(rng, ph["half_mm_range"]) for _ in range(3))
-    honey = Defect(0, "honeycomb", shape, "CONCRETE_HONEY", center, half)
-    secondary = rng.uniform() < ph["secondary_moisture_prob"]
-    face = FACES[int(rng.integers(0, len(FACES)))]
-    D = _loguniform(rng, ph["secondary_D_range_m2_s"])
+    defects = (Defect(0, "honeycomb", shape, "CONCRETE_HONEY", center, half),)
     info.update(
-        kinetics={"shape": shape, "center_mm": list(center), "half_mm": list(half),
-                  "secondary_moisture": bool(secondary)},
+        kinetics={"shape": shape, "center_mm": list(center), "half_mm": list(half)},
         onset_days={},
     )
     cage = default_rebar_cage(p["r0_mm"])
-    scenes = []
-    notes = f"shape={shape} secondary_moisture={secondary}"
-    for i, t in enumerate(_times(T, t_span_days)):
-        defects = [honey]
-        if secondary:
-            depth = dk.moisture_front_depth(t, D, p["moisture"]["threshold"])
-            if depth >= p["moisture"]["min_depth_mm"]:
-                box = _moisture_box(face, round(depth, 6))
-                if box is not None:
-                    # moisture painted AFTER honeycomb would mask it near the
-                    # face; honeycomb prim listed LAST so it stays visible
-                    # (later prims override earlier, contract §3).
-                    defects = [Defect(0, "moisture", "box", "CONCRETE_WET",
-                                      box.center_mm, box.half_mm),
-                               Defect(1, "honeycomb", shape, "CONCRETE_HONEY",
-                                      center, half)]
-        scenes.append(Scene(meta=_meta(trajectory_id, "honeycomb_static", seed, i, t, notes),
-                            world=World(), rebar=cage, defects=tuple(defects)))
-    return scenes
+    world = World()
+    notes = f"shape={shape} static"
+    return [
+        Scene(meta=_meta(trajectory_id, "honeycomb_static", seed, i, t, notes),
+              world=world, rebar=cage, defects=defects)
+        for i, t in enumerate(_times(T, t_span_days))
+    ]
 
 
 _BUILDERS = {
@@ -556,9 +551,11 @@ def write_trajectory(
     out_dir: str | Path,
     subsample: int = 4,
     label_config: Mapping[str, Any] | None = None,
+    gtx_dir: str | Path | None = None,
 ) -> list[dict[str, Any]]:
     """Write scene JSONs, ``{scene_id}_gt.npz`` (contract §3, §4) and the
-    extended ``{scene_id}_gtx.npz`` (§4a).
+    extended ``{scene_id}_gtx.npz`` (§4a; into ``gtx_dir`` when given, e.g. the
+    ``labels_ext`` directory of a relabelled campaign, else beside the gt).
 
     Returns manifest entries: one dict per step with scene/GT file names.
     """
@@ -567,6 +564,8 @@ def write_trajectory(
 
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
+    gtx_out = Path(gtx_dir) if gtx_dir is not None else out
+    gtx_out.mkdir(parents=True, exist_ok=True)
     entries = []
     gt = list(trajectory_ground_truth(scenes, subsample))
     cfg = dict(labels_mod.DEFAULT_LABEL_CONFIG, **(label_config or {}), subsample=subsample)
@@ -582,14 +581,14 @@ def write_trajectory(
             change_from_prev=change.astype(np.uint8),
             frac_degraded=frac.astype(np.float32),
         )
-        gtx_path = out / f"{sid}_gtx.npz"
+        gtx_path = gtx_out / f"{sid}_gtx.npz"
         labels_mod.write_gtx(gtx_path, ext)
         entries.append(
             {
                 "scene_id": sid,
                 "scene_file": scene_path.name,
                 "gt_file": gt_path.name,
-                "gtx_file": gtx_path.name,
+                **({"gtx_file": gtx_path.name} if gtx_out == out else {}),
                 "t_days": scene.meta.t_days,
                 "step_index": scene.meta.step_index,
             }
