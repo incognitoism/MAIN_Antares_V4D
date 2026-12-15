@@ -30,8 +30,22 @@ def test_completeness_reports_missing_and_short_tasks(tmp_path):
     _write_pair(tmp_path, "hits_s1_w000", 100)
     _write_pair(tmp_path, "hits_s1_w001", 50)   # short: engine stopped early
     tasks = [{"scene_id": "s1", "window": w, "seed": w, "nmuons": 100} for w in range(3)]
-    assert fetch.verify(tmp_path, tasks) == 2
-    missing = json.loads((tmp_path / "missing_tasks.json").read_text())["tasks"]
+    # one convention: exit 3 and _missing_tasks.json (same as the command line)
+    assert fetch.verify(tmp_path, tasks) == 3
+    assert not (tmp_path / "missing_tasks.json").exists()
+    missing = json.loads((tmp_path / "_missing_tasks.json").read_text())["tasks"]
     assert [t["window"] for t in missing] == [1, 2]
     # complete subset -> clean
     assert fetch.verify(tmp_path, tasks[:1]) == 0
+
+
+def test_no_download_without_task_set_does_not_touch_s3(tmp_path, monkeypatch):
+    """--no-download with no run record must verify locally and exit 0 (regression:
+    the fallback to the S3 task manifest referenced a flag that does not exist)."""
+    fetch = _fetch()
+    _write_pair(tmp_path, "hits_s1_w000", 100)
+    monkeypatch.chdir(tmp_path)                     # no campaign_runs/ here
+    monkeypatch.setattr(fetch, "latest_tasks_s3", lambda *a, **k: (_ for _ in ()).throw(AssertionError("S3")))
+    cfg = tmp_path / "cfg.yaml"
+    cfg.write_text("region: us-east-1\ns3: {bucket: b}\ncampaign: {name: c}\n")
+    assert fetch.main(["--config", str(cfg), "--no-download", "--dest", str(tmp_path)]) == 0

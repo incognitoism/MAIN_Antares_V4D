@@ -154,30 +154,17 @@ def latest_tasks_s3(cfg: dict, campaign: str) -> str | None:
     return f"s3://{bucket}/{newest['Key']}" if newest else None
 
 
-def check_completeness(dest: Path, tasks: list[dict], metas_ok: dict[str, dict],
-                       problems: list[str]) -> list[dict]:
-    """Every task needs its hits+meta pair with n_primaries == nmuons.
-
-    Missing/short tasks are returned and written to ``<dest>/missing_tasks.json``
-    so they can be re-submitted.
-    """
-    missing: list[dict] = []
-    for t in tasks:
-        stem = f"hits_{t['scene_id']}_w{int(t['window']):03d}"
-        meta = metas_ok.get(stem)
-        if meta is None or not (dest / f"{stem}.csv.gz").exists():
-            missing.append(t)
-        elif meta["n_primaries"] != int(t["nmuons"]):
-            problems.append(f"{stem}: n_primaries {meta['n_primaries']} != task nmuons {t['nmuons']}")
-            missing.append(t)
-    if missing:
-        problems.append(f"{len(missing)} of {len(tasks)} expected (scene, window) results missing/short")
-        (dest / "missing_tasks.json").write_text(
-            json.dumps({"n_missing": len(missing), "tasks": missing}, indent=1))
-    return missing
-
-
 def verify(dest: Path, tasks: list[dict] | None = None) -> int:
+    """Integrity of what is on disk and, when ``tasks`` is given, completeness.
+
+    One convention everywhere (CLI and API):
+      0  clean (and complete, when checked)
+      2  integrity problems (truncated gzip, bad or missing sidecar, orphan file)
+      3  one or more expected (scene, window) tasks missing, invalid or short;
+         they are written to ``<dest>/_missing_tasks.json`` for
+         ``submit_campaign.py --resubmit-tasks``. 3 wins over 2: resubmitting
+         replaces the damaged files as well.
+    """
     problems: list[str] = []
     warnings: list[str] = []
 
@@ -227,10 +214,6 @@ def verify(dest: Path, tasks: list[dict] | None = None) -> int:
         if m.name[: -len(".meta.json")] not in hit_stems:
             problems.append(f"{m.name}: orphan sidecar (no matching .csv.gz)")
 
-    missing: list[dict] = []
-    if tasks is not None:
-        missing = check_completeness(dest, tasks, metas_ok, problems)
-
     print(f"\nintegrity summary for {dest}")
     print(f"  hits files        : {len(hits)}")
     print(f"  meta sidecars     : {len(meta_names)}")
@@ -238,9 +221,6 @@ def verify(dest: Path, tasks: list[dict] | None = None) -> int:
     print(f"  engines           : {dict(engines) or '-'}")
     print(f"  total n_primaries : {n_primaries_total:,}")
     print(f"  total livetime    : {livetime_total:.6g} days (per CONTRACTS.md §5)")
-    if tasks is not None:
-        print(f"  expected tasks    : {len(tasks)}  (missing/short: {len(missing)}"
-              + (f" -> {dest / 'missing_tasks.json'}" if missing else "") + ")")
     if warnings:
         print(f"  warnings ({len(warnings)}):")
         for w in warnings[:20]:
@@ -253,9 +233,12 @@ def verify(dest: Path, tasks: list[dict] | None = None) -> int:
             print(f"    - {p}")
         if len(problems) > 50:
             print(f"    ... and {len(problems) - 50} more")
-        return 2
-    print("  no integrity problems found")
-    return 0
+    else:
+        print("  no integrity problems found")
+    rc = 2 if problems else 0
+    if tasks is not None:
+        rc = max(rc, completeness(dest, tasks, set(verify_problem_files(dest))))
+    return rc
 
 
 def load_tasks(spec: str | None, campaign: str | None, cfg: dict | None) -> list[dict] | None:
@@ -366,21 +349,17 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit("need --campaign (or campaign.name in config, or --prefix)")
         download(cfg, campaign, dest, args.prefix)
 
-    rc = verify(dest)
     if args.no_completeness:
-        return rc
+        return verify(dest)
     tasks = load_tasks(args.tasks, campaign, cfg)
-    if tasks is None and not args.verify_only and cfg is not None and campaign:
-        spec = latest_tasks_s3(cfg, campaign)
+    if tasks is None and not args.no_download and cfg is not None and campaign:
+        spec = latest_tasks_s3(cfg, campaign)      # S3 is only consulted when downloading
         if spec:
             log(f"no local run record; completeness check against {spec}")
             tasks = load_tasks(spec, campaign, cfg)
     if tasks is None:
         log("no task set found (no --tasks and no campaign_runs/ record): completeness not checked")
-        return rc
-    bad = set(verify_problem_files(dest))
-    rc2 = completeness(dest, tasks, bad)
-    return max(rc, rc2)
+    return verify(dest, tasks)
 
 
 if __name__ == "__main__":
