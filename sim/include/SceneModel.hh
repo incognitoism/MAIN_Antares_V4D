@@ -109,8 +109,10 @@ Scene loadScene(const std::string& path);
 void validateScene(const Scene& scene);
 
 // True when the defect's block-frame bounding box runs past the block face.
-// Such defects are valid (centre inside the block) and are clipped to the
-// block when the Geant4 solid is built, mirroring the Python ground truth.
+// Such defects are valid as long as part of the bounding box lies inside the
+// block (validateScene rejects only a defect entirely outside it); they are
+// clipped to the block when the Geant4 solid is built, mirroring the Python
+// ground truth (tests/test_geometry_closure.py).
 bool defectProtrudesBlock(const Defect& d, double blockHalfMm);
 
 // Contract §2 material names.

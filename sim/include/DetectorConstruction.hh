@@ -51,11 +51,12 @@ class DetectorConstruction : public G4VUserDetectorConstruction {
   static constexpr double kCarveEpsMm = 0.02;
   static constexpr double kCarveDecisionMm = 1.0;
   static constexpr double kCarveHalfLenMm = 1500.0;  // >> any defect extent
-  // Defects whose bounding box protrudes from the block are intersected with
-  // a block box shrunk by this margin (avoids a daughter face coincident with
-  // the mother's surface). Mirrors the Python ground truth, which is clipped
-  // at the block face.
-  static constexpr double kClipEpsMm = 0.01;
+  // Defects whose bounding box reaches within this distance of a block face
+  // (protruding OR merely touching) are intersected with a block box inset by
+  // the same 0.02 mm, so no daughter face is coincident with the mother's
+  // surface. Mirrors the Python ground truth, which is clipped at the block
+  // face; closure is tested in tests/test_geometry_closure.py.
+  static constexpr double kClipEpsMm = 0.02;
 
  private:
   void buildRebar(G4LogicalVolume* blockLV);
