@@ -34,6 +34,34 @@ cage, the detector, and the spectrum are all "s".
 Reproduce: `PYTHONPATH=src python3 -m vega4d.theory.validate`, tests in
 `tests/test_theory.py`.
 
+### Closure findings against Geant4 (2026-12-15, `calib_CAGE`, 200,000 primaries per engine)
+
+Geant4 11.3.2, `FTFP_BERT`, 0.1 mm cut, against the fast engine on the same
+block. From this date the fast engine produces no paper number: it is the
+development engine and the Highland reference for the closure figure only.
+These are findings, not yet fixed in the fast engine.
+
+1. **Scattering agrees from 1 to 10 GeV/c and not below 1 GeV/c.** Median θ²
+   between plane 2 and plane 3 (mrad², Geant4 / fast engine):
+
+   | Binned on momentum at | below 1 GeV/c | 1–3 GeV/c | 3–10 GeV/c | above 10 GeV/c |
+   |---|---|---|---|---|
+   | plane 2 (entry) | 452 / 1,616 | 316 / 324 | 35.0 / 33.0 | 2.0 / 2.6 |
+   | plane 3 (exit) | 1,405 / 2,131 | 166 / 174 | 24.9 / 25.3 | 1.7 / 2.3 |
+
+   The sub-GeV excess is a factor 3.6 on entry momentum and 1.5 on exit
+   momentum. **It is not survivorship:** the same number of sub-GeV muons
+   reaches plane 3 in both engines (4,412 and 4,508 on entry momentum, 5,829
+   and 5,987 on exit momentum). Part of the gap is how momentum maps between
+   the planes (energy loss); a factor 1.5 remains at fixed exit momentum. The
+   fast engine also scatters 30 % more above 10 GeV/c (2.0 against 2.6 mrad²).
+2. **Absorbed fraction:** 1.00 % of thrown primaries end inside the block in
+   Geant4 (stopped or decayed), 0.59 % in the fast engine.
+3. **Six-plane fraction:** 9.30 % in Geant4, 9.72 % in the fast engine.
+4. **Charged secondaries on the lower station:** 199.8 per 10⁴ primaries in
+   Geant4, 4.8 in the fast engine (a factor 40). The fast engine's secondary
+   model stays a placeholder; fitting it (WP1.4) is off the critical path.
+
 ## Headline numbers (voxel level, Φ=1 μ/cm²/min, acceptance 0.09, z_α=3, z_β=1.28)
 
 | window | N per voxel column | min Δλ [1/mm] | z of 18 mm delamination |

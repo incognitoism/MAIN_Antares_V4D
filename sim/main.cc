@@ -25,6 +25,8 @@
 #include "G4UImanager.hh"
 #include "G4VModularPhysicsList.hh"
 #include "QGSP_BERT.hh"
+#include "G4EmStandardPhysics_option3.hh"
+#include "G4EmStandardPhysics_option4.hh"
 #include "G4SystemOfUnits.hh"
 #include "G4VPhysicsConstructor.hh"
 #include "Randomize.hh"
@@ -45,8 +47,14 @@ struct CliArgs {
   std::string generator = "gaisser_plane";
   std::string physics = "FTFP_BERT";
   // Production cut (range) for gamma, e-, e+ and proton in the whole world.
-  // 0.7 mm is the Geant4 default; stated explicitly so it is never implicit.
-  double cutMm = 0.7;
+  // Default 0.1 mm: chosen by convergence on calib_CAGE (docs/GEANT4_SETTINGS.md),
+  // not Geant4's 0.7 mm default. 0.7 and 0.05 mm are the systematics pair.
+  double cutMm = 0.1;
+  // EM constructor: 0 = G4EmStandardPhysics (what the reference list ships),
+  // 3 = _option3, 4 = _option4. Non-zero replaces the list's EM constructor.
+  // Default 0: option 4 is 4.2x slower for the same yields within 4 % and is
+  // kept as the systematic (docs/GEANT4_SETTINGS.md).
+  int emOption = 0;
 };
 
 void printUsage(std::ostream& os) {
@@ -54,7 +62,8 @@ void printUsage(std::ostream& os) {
         "--seed S\n"
         "                  [--generator gaisser_plane|mono4gev_vertical]\n"
         "                  [--physics FTFP_BERT|QGSP_BERT]\n"
-        "                  [--cut-mm 0.7]   production cut (range), all regions\n"
+        "                  [--cut-mm 0.1]   production cut (range), all regions\n"
+        "                  [--em-option 0|3|4]  G4EmStandardPhysics[_option3|_option4]\n"
         "\n"
         "Batch Geant4 engine of the Vega-4D workbench. Writes the contract §6\n"
         "hits CSV (gzip) and its .meta.json sidecar.\n";
@@ -103,6 +112,10 @@ bool parseCli(int argc, char** argv, CliArgs& args) {
         if ((v = need(i, "--physics")) == nullptr) return false;
         args.physics = v;
         ++i;
+      } else if (a == "--em-option") {
+        if ((v = need(i, "--em-option")) == nullptr) return false;
+        args.emOption = std::stoi(v);
+        ++i;
       } else if (a == "--cut-mm") {
         if ((v = need(i, "--cut-mm")) == nullptr) return false;
         args.cutMm = std::stod(v);
@@ -124,6 +137,10 @@ bool parseCli(int argc, char** argv, CliArgs& args) {
   }
   if (args.nmuons <= 0 || args.nmuons > INT_MAX) {
     std::cerr << "error: --nmuons must be in [1, " << INT_MAX << "]\n";
+    return false;
+  }
+  if (args.emOption != 0 && args.emOption != 3 && args.emOption != 4) {
+    std::cerr << "error: --em-option must be 0, 3 or 4\n";
     return false;
   }
   if (!(args.cutMm > 0.0) || args.cutMm > 100.0) {
@@ -196,6 +213,11 @@ int main(int argc, char** argv) {
   // tracking cut exist in this application: every track is followed until
   // Geant4 itself stops it.
   physicsList->SetDefaultCutValue(args.cutMm * mm);
+  if (args.emOption == 3) {
+    physicsList->ReplacePhysics(new G4EmStandardPhysics_option3(0));
+  } else if (args.emOption == 4) {
+    physicsList->ReplacePhysics(new G4EmStandardPhysics_option4(0));
+  }
   runManager->SetUserInitialization(physicsList);
 
   // The constructors actually registered in the list (not what we assume).

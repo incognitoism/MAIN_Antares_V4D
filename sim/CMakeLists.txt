@@ -22,7 +22,7 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 # Pinned to Geant4 11.3.2 (docker/Dockerfile GEANT4_VERSION, docs/BUILD.md): the
-# calibration numbers are only valid for the release they were produced with.
+# calibration numbers are only valid for the release they were produced with (docs/GEANT4_SETTINGS.md).
 find_package(Geant4 11.3.2 REQUIRED)
 if(NOT Geant4_VERSION VERSION_EQUAL "11.3.2")
   message(WARNING "vega4d_sim is pinned to Geant4 11.3.2; found ${Geant4_VERSION}. "
