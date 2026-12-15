@@ -316,3 +316,127 @@ def test_logger_script_simulated_run_writes_a_valid_log(tmp_path):
     df = C.load_log(files)
     assert len(df) >= 2 and (df["live_s"] <= 3.0).all() and (df["note"] == "test").all()
     assert df["n_coinc"].sum() > 10 and df["pressure_hpa"].iloc[:-1].notna().all()
+
+
+# ----------------------------------------------------------------------------- drift and temperature
+
+from vega4d.nuisance import temperature as T  # noqa: E402
+
+
+def test_ar1_plus_white_recovers_drift_and_white_parts():
+    rng = np.random.default_rng(5)
+    n, phi, sd = 40000, 0.87, 0.008
+    x = np.empty(n)
+    x[0] = rng.normal(0, sd)
+    e = rng.normal(0, sd * math.sqrt(1 - phi * phi), n)
+    for i in range(1, n):
+        x[i] = phi * x[i - 1] + e[i]
+    pure = gmdn.ar1_plus_white(x)
+    assert pure["phi"] == pytest.approx(phi, abs=0.01) and pure["sd"] == pytest.approx(sd, rel=0.05)
+    assert pure["innovation_sd"] == pytest.approx(sd * math.sqrt(1 - phi * phi), rel=0.05)
+    assert pure["correlation_time"] == pytest.approx(-1 / math.log(phi), rel=0.1)
+    assert pure["acf"][5] == pytest.approx(phi ** 5, abs=0.03)
+    y = x + rng.normal(0, 0.004, n)
+    y[rng.random(n) < 0.05] = np.nan                                  # gaps are skipped pairwise
+    mixed = gmdn.ar1_plus_white(y)
+    assert mixed["phi"] < phi - 0.1                                   # plain lag-one is diluted
+    assert mixed["split_defined"] and mixed["split_phi"] == pytest.approx(phi, abs=0.02)
+    assert mixed["split_drift_sd"] == pytest.approx(sd, rel=0.07)
+    assert mixed["split_white_sd"] == pytest.approx(0.004, rel=0.1)
+    white = gmdn.ar1_plus_white(rng.normal(0, 1, 5000))
+    assert not white["split_defined"] or white["split_drift_sd"] < 0.3
+
+
+def opendap_text(times_h, levels, lats, lons, air):
+    out = ["Dataset {", "    Grid { } air;", "} x.nc;", "-" * 45,
+           f"air.air[{len(times_h)}][{len(levels)}][{len(lats)}][{len(lons)}]"]
+    for t in range(len(times_h)):
+        for k in range(len(levels)):
+            for i in range(len(lats)):
+                out.append(f"[{t}][{k}][{i}], " + ", ".join(f"{v:.3f}" for v in air[t, k, i]))
+    out.append("")
+    for name, v in (("time", times_h), ("level", levels), ("lat", lats), ("lon", lons)):
+        out += [f"air.{name}[{len(v)}]", ", ".join(str(float(q)) for q in v), ""]
+    return "\n".join(out)
+
+
+def test_opendap_parser_weights_and_interpolation():
+    levels = np.array([1000.0, 925, 850, 700, 600, 500, 400, 300, 250, 200, 150, 100, 70, 50, 30, 20, 10])
+    w = T.mass_weights(levels)
+    assert w.sum() == pytest.approx(1.0) and (w > 0).all()
+    assert w[0] == pytest.approx(0.0375) and w[-1] == pytest.approx(0.015)
+    w950 = T.mass_weights(levels, 950.0)                              # 1000 hPa is below ground
+    assert w950[0] == 0.0 and w950.sum() == pytest.approx(1.0)
+    assert T.effective_temperature(levels, np.full((3, 17), 250.0)) == pytest.approx([250.0] * 3)
+    assert T.grid_indices(35.15, 136.97) == (21, 22, 54, 55)
+    url = T.year_url(2024, 35.15, 136.97)
+    assert "air.2024.nc.ascii" in url and "%5B0:1463%5D" in url and "%5B21:22%5D%5B54:55%5D" in url
+    t0 = (pd.Timestamp("2023-01-01", tz="UTC") - pd.Timestamp("1800-01-01", tz="UTC")).total_seconds() / 3600
+    times = t0 + 6.0 * np.arange(4)
+    lats, lons = np.array([37.5, 35.0]), np.array([135.0, 137.5])
+    air = np.empty((4, 17, 2, 2))
+    for t in range(4):
+        for i in range(2):
+            for j in range(2):
+                air[t, :, i, j] = 220.0 + 0.03 * levels + t + 2.0 * i + 4.0 * j
+    g = T.parse_opendap_ascii(opendap_text(times, levels, lats, lons, air))
+    assert g["air"].shape == (4, 17, 2, 2) and g["time"][1] == pd.Timestamp("2023-01-01 06:00", tz="UTC")
+    prof = T.bilinear(g, 36.25, 136.25)                               # centre of the cell
+    assert prof[0] == pytest.approx(220.0 + 0.03 * levels + 1.0 + 2.0, abs=1e-3)
+    s = T.teff_series([g], 36.25, 136.25)
+    assert s.iloc[1] - s.iloc[0] == pytest.approx(1.0, abs=1e-3)
+    hours = pd.date_range("2023-01-01", periods=30, freq="h", tz="UTC")
+    h = T.to_hourly(s, hours)
+    assert h.iloc[3] == pytest.approx(s.iloc[0] + 0.5, abs=1e-3)      # linear between profiles
+    assert h.iloc[19:].isna().all() and h.iloc[:19].notna().all()     # nothing beyond the last profile
+    with pytest.raises(ValueError, match="not an OPeNDAP"):
+        T.parse_opendap_ascii("<html>error</html>")
+    with pytest.raises(ValueError, match="incomplete"):
+        T.parse_opendap_ascii(opendap_text(times, levels, lats, lons, air).replace("[3][16][1], ", "[3][16][9], "))
+
+
+def test_fit_with_temperature_recovers_both_coefficients_and_block_carries_drift(tmp_path):
+    rng = np.random.default_rng(9)
+    idx = pd.date_range("2023-01-01", "2024-12-31 23:00", freq="h", tz="UTC")
+    t = (idx - pd.Timestamp("2000-01-01", tz="UTC")).total_seconds().to_numpy() / 3600.0
+    nd = len(idx) // 24
+    wx = np.zeros(nd)                                                 # weather: pressure and temperature
+    wt = np.zeros(nd)
+    for i in range(1, nd):
+        wx[i] = 0.8 * wx[i - 1] + rng.normal(0, 3.0)
+        wt[i] = 0.9 * wt[i - 1] + rng.normal(0, 0.8)
+    p = 1005 + np.repeat(wx, 24) + 1.0 * np.sin(2 * np.pi * t / 12)
+    teff = 254 - 7.0 * np.cos(2 * np.pi * t / (24 * 365.2422)) + np.repeat(wt, 24)
+    drift = np.zeros(nd)
+    for i in range(1, nd):
+        drift[i] = 0.87 * drift[i - 1] + rng.normal(0, 0.008 * math.sqrt(1 - 0.87 ** 2))
+    alpha, beta = -0.0026, -0.0015
+    lnr = math.log(2.9e6) + beta * (p - 1005) + alpha * (teff - 254) + np.repeat(drift, 24)
+    f = pd.DataFrame({"V": rng.poisson(np.exp(lnr)).astype(float), "pressure_hpa": p}, index=idx)
+    temp = pd.Series(teff, index=idx)
+    fit = gmdn.fit_nuisance([f], "V", temperature=temp)
+    # the drift makes the plain errors too small; the clustered ones cover the truth
+    se_t, se_p = fit["temperature_coeff_se_robust_pct_per_k"], fit["barometric_coeff_se_robust_pct_per_hpa"]
+    assert se_t > 3 * fit["temperature_coeff_se_pct_per_k"] and se_t < 0.05
+    assert abs(fit["temperature_coeff_pct_per_k"] - 100 * alpha) < 3 * se_t
+    assert abs(fit["barometric_coeff_pct_per_hpa"] - 100 * beta) < 3 * se_p + 0.002
+    assert fit["drift_phi_daily"] == pytest.approx(0.87, abs=0.05)
+    assert fit["drift_sd_pct"] == pytest.approx(0.8, rel=0.25)
+    no_t = gmdn.fit_nuisance([f], "V")
+    assert no_t["residual_sd_pct_daily"] > fit["residual_sd_pct_daily"]      # weather part of T left in
+    assert "temperature_coeff_pct_per_k" not in no_t
+    only_t = gmdn.fit_nuisance([f], "V", temperature=temp, annual=False)
+    assert abs(only_t["temperature_coeff_pct_per_k"] - 100 * alpha) < 3 * only_t["temperature_coeff_se_robust_pct_per_k"]
+    assert math.isnan(only_t["seasonal_amp_pct"])
+    part = gmdn.fit_nuisance([f], "V", temperature=temp.iloc[: len(temp) // 2])
+    assert part["n_hours"] == len(temp) // 2                          # hours without T_eff are left out
+    block = gmdn.nuisance_block(fit, "Nagoya", [2023, 2024], "uncorrected", temperature_source="test")
+    gmdn.write_block(block, tmp_path / "n.yaml")
+    n = yaml.safe_load((tmp_path / "n.yaml").read_text())["nuisance"]
+    assert "alpha (T_eff - T0)" in n["model"] and n["temperature"]["coeff_pct_per_k"] < 0
+    assert set(n["drift"]) >= {"phi_daily", "stationary_sd_pct", "stationary_var_pct2",
+                               "innovation_sd_pct", "correlation_time_days", "acf_daily", "split"}
+    assert n["drift"]["stationary_var_pct2"] == pytest.approx(n["drift"]["stationary_sd_pct"] ** 2, rel=1e-3)
+    assert n["seasonal"]["period_days"] == 365.2422
+    plain = gmdn.nuisance_block(no_t, "Nagoya", [2023, 2024], "uncorrected")["nuisance"]
+    assert "temperature" not in plain and "alpha" not in plain["model"] and "drift" in plain

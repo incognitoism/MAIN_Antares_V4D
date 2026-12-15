@@ -1,0 +1,60 @@
+# >>> nuisance block (scripts/fetch_gmdn.py; do not edit by hand) >>>
+nuisance:
+  source: GMDN Nagoya uncorrected, channel V, 2023-2025, 24643 valid hours
+  citation: GMDN collaboration, Global Muon Detector Network (GMDN) data, http://hdl.handle.net/10091/0002001448
+  model: ln R = a + beta (P - P0) + alpha (T_eff - T0) + annual + diurnal + semidiurnal
+    + drift + noise
+  barometric_coeff_pct_per_hpa: -0.1562
+  barometric_coeff_se_pct_per_hpa: 0.00099
+  barometric_coeff_se_robust_pct_per_hpa: 0.00815
+  pressure:
+    p0_hpa: 1005.08
+    sd_hpa: 6.4
+    annual_amp_hpa: 5.1
+    diurnal_amp_hpa: 0.661
+    semidiurnal_amp_hpa: 0.722
+  rate:
+    seasonal_amp_pct: 0.2512
+    diurnal_amp_pct: 0.2112
+    semidiurnal_amp_pct: 0.0442
+    residual_sd_pct_hourly: 0.7774
+    poisson_sd_pct_hourly: 0.0592
+    residual_sd_pct_daily: 0.7325
+    residual_ar1_daily: 0.902
+  seasonal:
+    period_days: 365.2422
+    amp_pct: 0.2512
+    max_day_of_year: 141.1
+  drift:
+    model: AR(1), daily step, on the residual of ln R
+    phi_daily: 0.899
+    stationary_sd_pct: 0.7321
+    stationary_var_pct2: 0.536
+    innovation_sd_pct: 0.3205
+    correlation_time_days: 9.4
+    acf_daily:
+      1: 0.899
+      2: 0.763
+      3: 0.656
+      5: 0.497
+      10: 0.225
+      20: 0.267
+    split:
+      defined: false
+      phi_daily: 0.899
+      drift_sd_pct: 0.7321
+      white_sd_pct_daily: 0.0
+  forbush:
+    drop_pct: 2.0
+    per_year: 2.0
+  temperature:
+    quantity: mass-weighted mean atmospheric temperature (T_eff), K
+    source: NCEP-NCAR Reanalysis 1, 17 levels, 6-hourly, interpolated to the station
+      (data_ext/ncep/teff_Nagoya.csv)
+    coeff_pct_per_k: -0.2776
+    coeff_se_pct_per_k: 0.00308
+    coeff_se_robust_pct_per_k: 0.03298
+    t0_k: 253.82
+    sd_k: 5.66
+    corr_with_barometric_coeff: 0.263
+# <<< nuisance block <<<

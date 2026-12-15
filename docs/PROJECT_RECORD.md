@@ -407,3 +407,16 @@ The 8-job row is the 10-minute probe; the others are 75-second runs. One job alo
 **Exposure class.** Each trajectory carries `exposure_class` from its surface chloride: below 1.0 % → XD1, below 1.5 % → XD2, otherwise XD3; `no_chloride` for the four kinds without a chloride parameter. These boundaries are placeholders: EN 206 defines the XD classes by environment, not by a chloride number, and the civil co-author sets the mapping. Current counts: corrosion 24 XD2 / 26 XD3, delamination 27 XD2 / 23 XD3, the other 200 `no_chloride`.
 
 **While Phase A runs:** single-process work only, no C++ builds, no full test suites. The fast-engine closure run (`configs/campaign_gold_fastsim_closure.yaml`) waits until Phase A is finished and runs at 1e6 per window with one job.
+
+**Nuisance model, extended the same night** (`configs/nuisance_gmdn.yaml`, `configs/nuisance_gmdn_temperature.yaml`):
+
+| Fit (Nagoya V, 2023–2025) | Barometric, %/hPa | Temperature, %/K | Seasonal amp. | Daily residual | Drift φ per day |
+| --- | --- | --- | --- | --- | --- |
+| pressure + annual | −0.133 ± 0.007 | — | 1.93 % | 0.852 % | 0.868 |
+| pressure + T_eff + annual | −0.156 ± 0.008 | −0.278 ± 0.033 | 0.25 % | 0.733 % | 0.899 |
+| pressure + T_eff, no annual | −0.165 ± 0.010 | −0.273 ± 0.014 | — | 0.749 % | 0.902 |
+
+- Errors are the drift-robust ones (30-day clusters); the plain least-squares errors (±0.001 %/hPa, ±0.003 %/K) assume independent hours and are too small by a factor 6–10.
+- T_eff is the mass-weighted mean temperature from NCEP-NCAR Reanalysis 1 above Nagoya (sd 5.7 K).
+- The temperature term explains the season (annual amplitude 1.93 % → 0.25 %) and removes part of the fast residual (faster than 7 days: 0.38 % → 0.27 %), but the slow part stays: 0.73 % daily, correlation time about 9 days, hourly residual 0.78 % against 0.06 % Poisson.
+- The drift block is AR(1) on the daily residual: φ 0.868, stationary sd 0.852 % (variance 0.725 %²), innovation sd 0.423 % without temperature; φ 0.899, sd 0.732 %, innovation 0.321 % with it. AR(1) is an approximation: the measured autocorrelation falls faster than φ^k out to 10 days (0.22 against 0.34) and then sits near 0.25 at 20–27 days.

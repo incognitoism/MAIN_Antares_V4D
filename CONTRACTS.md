@@ -242,6 +242,18 @@ prints the plan and the disk estimate; `--probe [S]` runs the first N windows fo
   residual_ar1_daily}, forbush {drop_pct, per_year}}`. Inside a campaign YAML the block sits
   between marker comments and is replaced in place. Citation: GMDN collaboration,
   http://hdl.handle.net/10091/0002001448.
+  Added 2026-12-15: `seasonal {period_days, amp_pct, max_day_of_year}`; `drift` = AR(1) on the
+  daily mean of the residual `{phi_daily, stationary_sd_pct, stationary_var_pct2,
+  innovation_sd_pct, correlation_time_days, acf_daily, split {defined, phi_daily, drift_sd_pct,
+  white_sd_pct_daily}}`; `barometric_coeff_se_robust_pct_per_hpa` (sandwich error, hours
+  clustered in 30-day blocks; the plain error assumes independent hours and is too small).
+- **Temperature term** (`scripts/fetch_ncep_temperature.py`, `vega4d.nuisance.temperature`):
+  NCEP-NCAR Reanalysis 1 profiles (17 levels, 6-hourly, the 2 x 2 grid cell around the station,
+  OPeNDAP ASCII from NOAA PSL, kept as served in `data_ext/ncep/`) -> mass-weighted mean
+  temperature `T_eff` -> `data_ext/ncep/teff_<station>.csv`. `fetch_gmdn.py --temperature <csv>
+  [--no-annual]` adds `α (T_eff − T0)` to the fit and a `temperature {quantity, source,
+  coeff_pct_per_k, coeff_se_pct_per_k, coeff_se_robust_pct_per_k, t0_k, sd_k,
+  corr_with_barometric_coeff}` section to the block (`configs/nuisance_gmdn_temperature.yaml`).
 - **`exposure_class`** per trajectory (campaign manifest, labels manifest, h5 attr): EN 206 label
   from the surface chloride content the trajectory was generated with, `vega4d.scenes.degradation.
   exposure_class`: Cs < 1.0 % → XD1, < 1.5 % → XD2, else XD3 (XS family for `source="marine"`);

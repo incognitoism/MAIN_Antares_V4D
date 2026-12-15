@@ -2,9 +2,10 @@
 nuisance:
   source: GMDN Nagoya uncorrected, channel V, 2023-2025, 24648 valid hours
   citation: GMDN collaboration, Global Muon Detector Network (GMDN) data, http://hdl.handle.net/10091/0002001448
-  model: ln R = a + beta (P - P0) + annual + diurnal + semidiurnal + residual
+  model: ln R = a + beta (P - P0) + annual + diurnal + semidiurnal + drift + noise
   barometric_coeff_pct_per_hpa: -0.1327
   barometric_coeff_se_pct_per_hpa: 0.0011
+  barometric_coeff_se_robust_pct_per_hpa: 0.00691
   pressure:
     p0_hpa: 1005.08
     sd_hpa: 6.4
@@ -19,6 +20,29 @@ nuisance:
     poisson_sd_pct_hourly: 0.0592
     residual_sd_pct_daily: 0.8521
     residual_ar1_daily: 0.869
+  seasonal:
+    period_days: 365.2422
+    amp_pct: 1.9316
+    max_day_of_year: 39.8
+  drift:
+    model: AR(1), daily step, on the residual of ln R
+    phi_daily: 0.868
+    stationary_sd_pct: 0.8517
+    stationary_var_pct2: 0.7254
+    innovation_sd_pct: 0.4226
+    correlation_time_days: 7.07
+    acf_daily:
+      1: 0.868
+      2: 0.686
+      3: 0.567
+      5: 0.415
+      10: 0.182
+      20: 0.179
+    split:
+      defined: false
+      phi_daily: 0.868
+      drift_sd_pct: 0.8517
+      white_sd_pct_daily: 0.0
   forbush:
     drop_pct: 2.0
     per_year: 2.67
