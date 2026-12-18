@@ -243,6 +243,8 @@ def _run_geant4(task: Task, root: Path, features: dict, parent_pid: int,
            "--nmuons", str(task.n_muons), "--seed", str(task.seed),
            "--cut-mm", str(g4["cut_mm"]), "--em-option", str(g4["em_option"]),
            "--physics", str(g4.get("physics", "FTFP_BERT"))]
+    if g4.get("generator", "gaisser_plane") != "gaisser_plane":
+        cmd += ["--generator", str(g4["generator"])]      # targeted: --nmuons = candidates drawn
     acc = WindowAccumulator(**features)
     stream = HitStream(acc, qc_path=qc_file if sample else None,
                        qc_fraction=task.keep_hits if sample else 0.0, seed=task.seed)
@@ -313,8 +315,9 @@ def _run_geant4(task: Task, root: Path, features: dict, parent_pid: int,
         raise RuntimeError(f"{task.name}: geometry warning in the Geant4 log ({bad[0].strip()!r}, "
                            f"{len(bad)} line(s)); see {log_path}")
     meta = json.loads((tmp / "hits.meta.json").read_text())
-    if int(meta.get("n_primaries", -1)) != task.n_muons:
-        raise RuntimeError(f"{task.name}: sidecar reports {meta.get('n_primaries')} primaries, "
+    drawn = int(meta.get("n_candidates", meta.get("n_primaries", -1)))
+    if drawn != task.n_muons:
+        raise RuntimeError(f"{task.name}: sidecar reports {drawn} primaries drawn, "
                            f"expected {task.n_muons}")
     s1, s2, qc = acc.finalize()
     record = window_record(meta, qc)
@@ -347,6 +350,9 @@ def _run_fastsim(task: Task, root: Path, features: dict, parent_pid: int,
                            float(generator.get("e_max_gev", 500.0))),
               zen_max_deg=float(generator.get("zenith_max_deg", 70.0)))
     gen = str(generator.get("type", "gaisser_plane"))
+    if gen.startswith("gaisser_targeted"):
+        raise NotImplementedError("the fast engine has no targeted generator yet (contract §5); "
+                                  "use engine: geant4")
     acc = WindowAccumulator(**features)
     qc_dir = root / "hits_qc" / task.tag
     keep = task.keep_hits if deadline is None else 0.0

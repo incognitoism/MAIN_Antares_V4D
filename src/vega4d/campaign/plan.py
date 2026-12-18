@@ -34,12 +34,24 @@ def window_seed(campaign_seed: int, scene_id: str, window: int) -> int:
     return int(ss.generate_state(1)[0] & 0x7FFFFFFF) or 1
 
 
+#: Geant4 generators with candidates != tracked primaries (contract §5, schema 0.2.0).
+TARGETED_TAGS = {"gaisser_targeted": "_tgt", "gaisser_targeted_open": "_tgtopen"}
+
+
 def physics_tag(engine: str, g4: dict[str, Any]) -> str:
     if engine == "fastsim":
         return "fastsim"
     tag = f"g4_cut{float(g4['cut_mm']):g}_em{int(g4['em_option'])}"
     if g4.get("physics", "FTFP_BERT") != "FTFP_BERT":
         tag += f"_{g4['physics']}"
+    # a targeted run is a different sample of the same scene: its own tag, so its
+    # windows never collide with untargeted ones under the same root
+    gen = str(g4.get("generator", "gaisser_plane"))
+    if gen != "gaisser_plane":
+        if gen not in TARGETED_TAGS:
+            raise ValueError(f"geant4 generator '{gen}' is not supported by the campaign runner "
+                             f"(gaisser_plane, {', '.join(TARGETED_TAGS)})")
+        tag += TARGETED_TAGS[gen]
     return tag
 
 
@@ -162,6 +174,9 @@ def plan_from_config(cfg: dict[str, Any], base_dir: str | Path | None = None,
     for spec in cfg.get("blocks", []):
         engine = spec.get("engine", default_engine)
         g4 = dict(g4_default, **(spec.get("geant4") or {}))
+        gen_type = str((cfg.get("generator") or {}).get("type", "gaisser_plane"))
+        if engine == "geant4" and gen_type in TARGETED_TAGS:
+            g4.setdefault("generator", gen_type)        # muons_per_window then counts candidates
         tag = physics_tag(engine, g4)
         scenes_dir = rel(spec.get("scenes_dir", cfg.get("paths", {}).get("scenes", "data/scenes")))
         labels = spec.get("labels_dir", cfg.get("paths", {}).get("labels"))

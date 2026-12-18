@@ -12,7 +12,7 @@
     agg/{features_s1 [T,L,9,...], features_s2 [T,L,40,...], n_windows [L],
          livetime_days [T,L]}   within-state aggregates: the first k windows of
         a state pooled, k = 1, 2, 4, ..., W (see within_state_aggregates)
-    window/{n_primaries, n_six_plane, n_accepted, n_secondary_detected,
+    window/{n_primaries, n_candidates, n_six_plane, n_accepted, n_secondary_detected,
             n_absorbed, seed, livetime_days, wall_seconds,
             nuisance_json}                                       [T, W]
     state/{t_days, step_index, scene_id, livetime_days}         [T]
@@ -49,7 +49,7 @@ H5_LAYOUT_VERSION = 2
 
 #: Sidecar keys that describe the run, not the window. They must be the same
 #: for every window of a file and are stored once as attrs.
-RUN_KEYS = ("engine", "generator", "flux_window_per_cm2_min", "thrown_per_day",
+RUN_KEYS = ("engine", "generator", "generation_area_cm2", "flux_window_per_cm2_min", "thrown_per_day",
             "site_normalisation", "geant4_version", "physics_list", "em_constructor",
             "physics_constructors", "production_cut_mm", "threads")
 
@@ -318,6 +318,9 @@ def window_record(meta: dict, qc: dict, nuisance: dict | None = None) -> dict:
     stats = meta.get("stats", {}) if isinstance(meta.get("stats"), dict) else {}
     rec = {
         "n_primaries": int(meta.get("n_primaries", -1)),
+        # candidates drawn (what livetime is booked from); equals n_primaries
+        # for an untargeted generator (contract §5, sidecar schema 0.2.0)
+        "n_candidates": int(meta.get("n_candidates", meta.get("n_primaries", -1))),
         "seed": int(meta["seed"]) if meta.get("seed") is not None else -1,
         "livetime_days": float(meta.get("equivalent_livetime_days", float("nan"))),
         "wall_seconds": float(meta.get("wall_seconds", stats.get("wall_seconds", float("nan")))),
@@ -425,6 +428,10 @@ def write_trajectory_h5(
         return np.array([[records[ti][wi][key] for wi in range(w)] for ti in range(t_steps)],
                         dtype=dtype)
 
+    for row in records:                                 # records written before schema 0.2.0
+        for rec in row:
+            rec.setdefault("n_candidates", rec.get("n_primaries", -1))
+
     livetime = wgrid("livetime_days", np.float64)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     str_dt = h5py.string_dtype()
@@ -457,7 +464,7 @@ def write_trajectory_h5(
                           data=np.cumsum(livetime, axis=1)[:, [k - 1 for k in levels]])
 
         gw = h5.create_group("window")
-        for key in ("n_primaries", "n_six_plane", "n_accepted", "n_secondary_detected",
+        for key in ("n_primaries", "n_candidates", "n_six_plane", "n_accepted", "n_secondary_detected",
                     "n_absorbed", "seed"):
             gw.create_dataset(key, data=wgrid(key, np.int64))
         gw.create_dataset("livetime_days", data=livetime)

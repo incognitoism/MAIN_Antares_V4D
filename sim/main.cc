@@ -7,8 +7,12 @@
 //
 // CLI (contract §10):
 //   vega4d_sim --scene scene.json --out hits.csv.gz --nmuons N --seed S
-//              [--generator gaisser_plane|mono4gev_vertical]
+//              [--generator gaisser_plane|gaisser_targeted|
+//                           gaisser_targeted_open|mono4gev_vertical]
 //              [--physics FTFP_BERT|QGSP_BERT]
+//
+// With a targeted generator --nmuons is the number of CANDIDATES drawn (the
+// exposure); the primaries tracked are the candidates kept (contract §5).
 //
 // Batch mode only — no visualization, no interactive UI. Strictly serial for
 // deterministic, ordered output (same seed => same hits file).
@@ -60,7 +64,9 @@ struct CliArgs {
 void printUsage(std::ostream& os) {
   os << "usage: vega4d_sim --scene scene.json --out hits.csv.gz --nmuons N "
         "--seed S\n"
-        "                  [--generator gaisser_plane|mono4gev_vertical]\n"
+        "                  [--generator gaisser_plane|gaisser_targeted|\n"
+        "                               gaisser_targeted_open|mono4gev_vertical]\n"
+        "                  (targeted: --nmuons counts candidates drawn)\n"
         "                  [--physics FTFP_BERT|QGSP_BERT]\n"
         "                  [--cut-mm 0.1]   production cut (range), all regions\n"
         "                  [--em-option 0|3|4]  G4EmStandardPhysics[_option3|_option4]\n"
@@ -226,6 +232,24 @@ int main(int argc, char** argv) {
   settings.physicsList = args.physics;
   settings.cutMm = args.cutMm;
   settings.blockHalfMm = scene.world.block_half_mm;
+  settings.generationAreaCm2 = vega4d::MuonSampler::generationAreaCm2(mode);
+  settings.targeted = vega4d::isTargeted(mode);
+  // Targeted: the run tracks the candidates kept among the first --nmuons of
+  // the (mode, seed) stream. Counted here with the same sampler, so the event
+  // loop is an ordinary BeamOn and the exposure is fixed in advance.
+  long long nTrack = args.nmuons;
+  if (settings.targeted) {
+    settings.nCandidates = args.nmuons;
+    nTrack = static_cast<long long>(vega4d::MuonSampler::countKept(
+        mode, args.seed, static_cast<std::uint64_t>(args.nmuons)));
+    std::cout << "vega4d_sim: targeted generator — " << args.nmuons
+              << " candidates over " << settings.generationAreaCm2
+              << " cm^2, " << nTrack << " kept and tracked" << std::endl;
+    if (nTrack <= 0) {
+      std::cerr << "error: no candidate kept; raise --nmuons\n";
+      return 1;
+    }
+  }
   for (G4int i = 0;; ++i) {
     const G4VPhysicsConstructor* pc = physicsList->GetPhysics(i);
     if (pc == nullptr) break;
@@ -250,7 +274,7 @@ int main(int argc, char** argv) {
 
   runManager->Initialize();
   physicsList->DumpCutValuesTable();  // Geant4 prints the per-material cuts at run start
-  runManager->BeamOn(static_cast<G4int>(args.nmuons));
+  runManager->BeamOn(static_cast<G4int>(nTrack));
 
   delete runManager;  // closes down geometry/physics cleanly
   return 0;

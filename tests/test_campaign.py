@@ -362,3 +362,52 @@ def test_geometry_warnings_fail_a_window_but_passed_checks_do_not(tmp_path):
                    "      Overlap is detected for volume X:0 (G4Box)\n"
                    "*** G4Exception : GeomNav1002\n")
     assert len(R.geometry_warnings(bad)) == 2
+
+
+# ----------------------------------------------------------------------------- targeted generator
+
+def test_targeted_generator_gets_its_own_tag_and_the_fast_engine_refuses_it(mini, tmp_path):
+    from vega4d.campaign.plan import physics_tag
+
+    g4 = {"cut_mm": 0.1, "em_option": 0}
+    assert physics_tag("geant4", g4) == "g4_cut0.1_em0"
+    assert physics_tag("geant4", dict(g4, generator="gaisser_plane")) == "g4_cut0.1_em0"
+    assert physics_tag("geant4", dict(g4, generator="gaisser_targeted")) == "g4_cut0.1_em0_tgt"
+    assert physics_tag("geant4", dict(g4, generator="gaisser_targeted_open")) == "g4_cut0.1_em0_tgtopen"
+    with pytest.raises(ValueError, match="not supported"):
+        physics_tag("geant4", dict(g4, generator="mono4gev_vertical"))
+    y = _campaign_yaml(mini, tmp_path / "out", generator={"type": "gaisser_targeted"})
+    assert all(t.tag == "fastsim" for t in load_plan(y).tasks)           # the tag is a Geant4 matter
+    assert simulate(["--campaign", str(y), "--jobs", "1", "--features-only"]) == 1   # every window fails
+
+
+@needs_g4
+@pytest.mark.skipif(not (REPO / "data_full" / "scenes").is_dir(), reason="data_full/scenes absent")
+def test_geant4_targeted_books_livetime_from_candidates(tmp_path):
+    y = _g4_yaml(tmp_path, tmp_path / "run", n=20000, windows=1, scenes=("traj_0001_t00",))
+    cfg = yaml.safe_load(y.read_text())
+    cfg["generator"] = {"type": "gaisser_targeted"}
+    y.write_text(yaml.safe_dump(cfg))
+    assert simulate(["--engine", "geant4", "--campaign", str(y), "--jobs", "1"]) == 0
+    (t,) = load_plan(y).tasks
+    assert t.tag == "g4_cut0.1_em0_tgt" and dict(t.g4)["generator"] == "gaisser_targeted"
+    meta = json.loads((tmp_path / "run" / "hits_qc" / t.tag / f"hits_{t.name}.meta.json").read_text())
+    assert meta["schema_version"] == "0.2.0" and meta["generator"] == "gaisser_targeted"
+    assert meta["n_candidates"] == 20000 and meta["generation_area_cm2"] == 36100
+    assert 0.21 < meta["n_primaries"] / 20000 < 0.27                    # kept fraction 0.239
+    per_day = 36100 * 0.768257559906 * 1440
+    assert meta["thrown_per_day"] == pytest.approx(per_day, rel=1e-9)
+    assert meta["equivalent_livetime_days"] == pytest.approx(20000 / per_day, rel=1e-9)
+    _, _, rec = R.read_features(tmp_path / "run", t)
+    assert rec["n_candidates"] == 20000 and rec["n_primaries"] == meta["n_primaries"]
+    assert rec["livetime_days"] == pytest.approx(20000 / per_day, rel=1e-9)
+    # every tracked primary crosses the enlarged footprints; most are six-plane
+    assert rec["n_six_plane"] / rec["n_primaries"] > 0.55
+    (h5p,) = (tmp_path / "run" / "datasets" / "b").glob("*.h5")
+    with h5py.File(h5p, "r") as f:
+        assert int(f["window/n_candidates"][0, 0]) == 20000
+        assert int(f["window/n_primaries"][0, 0]) == meta["n_primaries"]
+        assert f.attrs["generator"] == "gaisser_targeted" and f.attrs["generation_area_cm2"] == 36100
+        assert f["window/livetime_days"][0, 0] == pytest.approx(20000 / per_day, rel=1e-9)
+    # same seed, same candidates: the run is reproducible and resumable
+    assert R.is_done(tmp_path / "run", t)

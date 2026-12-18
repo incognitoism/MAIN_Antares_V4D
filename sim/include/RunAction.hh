@@ -34,6 +34,12 @@ struct RunSettings {
   std::string physicsConstructors;  // every registered constructor, comma separated
   double cutMm = 0.7;             // production cut (range), all particles, whole world
   double blockHalfMm = 500.0;
+  // Targeted generators: candidates drawn (what livetime is booked from) and
+  // the area their flux is booked against. nCandidates < 0: untargeted run,
+  // every primary is a candidate.
+  long long nCandidates = -1;
+  double generationAreaCm2 = 57600.0;
+  bool targeted = false;
 };
 
 class RunAction : public G4UserRunAction {
@@ -54,6 +60,8 @@ class RunAction : public G4UserRunAction {
   // Livetime represented by nPrimaries generated muons, in days (exposed for
   // reuse/testing). See the implementation comment for the approximation.
   static double equivalentLivetimeDays(long long nPrimaries);
+  // The same for candidates drawn over a generation area (targeted modes).
+  static double thrownPerDay(double areaCm2);
   // Primaries per day through the source plane: area x
   // MuonSampler::windowFluxPerCm2Min() x kSiteNormalisation x 1440.
   static double thrownPerDay();

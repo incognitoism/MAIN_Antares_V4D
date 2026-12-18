@@ -391,6 +391,133 @@ static void testWindowFlux() {
   std::cout << "[flux] window integral " << v << " /cm^2/min OK\n";
 }
 
+// gaisser_targeted (contract §5, schema 0.2.0): the kept primaries are the
+// gaisser_plane primaries that cross the enlarged top and lower footprints,
+// and livetime is booked from candidates drawn over the enlarged area.
+static void testTargetedGenerator() {
+  using vega4d::GeneratorMode;
+  using vega4d::MuonSampler;
+  using vega4d::MuonState;
+  const double h = vega4d::kPlaneHalfMm + MuonSampler::kTargetMarginMm;  // 950
+  CHECK_NEAR(MuonSampler::generationAreaCm2(GeneratorMode::kGaisserPlane), 57600.0, 1e-9);
+  CHECK_NEAR(MuonSampler::generationAreaCm2(GeneratorMode::kGaisserTargeted), 36100.0, 1e-9);
+  CHECK_NEAR(MuonSampler::generationAreaCm2(GeneratorMode::kGaisserTargetedOpen), 36100.0, 1e-9);
+  CHECK(vega4d::generatorModeFromString("gaisser_targeted") == GeneratorMode::kGaisserTargeted);
+  CHECK(vega4d::generatorModeName(GeneratorMode::kGaisserTargetedOpen) == "gaisser_targeted_open");
+  CHECK(vega4d::isTargeted(GeneratorMode::kGaisserTargeted));
+  CHECK(!vega4d::isTargeted(GeneratorMode::kGaisserPlane));
+  // pure geometry: vertical line at the footprint edge, and a 45 degree line
+  CHECK(MuonSampler::crossesLowerStation(950.0, 0.0, 0.0, 0.0, -1.0));
+  CHECK(!MuonSampler::crossesLowerStation(950.1, 0.0, 0.0, 0.0, -1.0));
+  const double r = std::sqrt(0.5);
+  CHECK(MuonSampler::crossesLowerStation(-800.0, 0.0, r, 0.0, -r));    // x: -800 -> +800
+  CHECK(!MuonSampler::crossesLowerStation(-600.0, 0.0, r, 0.0, -r));   // x: -600 -> +1000
+  CHECK(MuonSampler::comesThroughSourcePlane(500.0, 0.0, r, 0.0, -r)); // back to x = -1200
+  CHECK(!MuonSampler::comesThroughSourcePlane(-800.0, 0.0, r, 0.0, -r));  // back to x = -2500
+
+  // --- targeted stream: geometry of every kept primary, counts, determinism --
+  const std::uint64_t nCand = 400000;
+  MuonSampler t(GeneratorMode::kGaisserTargeted, 4242ULL);
+  MuonState s;
+  double sumTheta = 0.0, sumLogE = 0.0;
+  std::uint64_t kept = 0, plus = 0, sixT = 0;
+  auto sixPlane = [](const MuonState& m) {
+    const double tx = m.ux / (-m.uz), ty = m.uy / (-m.uz);
+    for (double z : {800.0, -800.0}) {
+      const double x = m.x_mm + tx * (m.z_mm - z), y = m.y_mm + ty * (m.z_mm - z);
+      if (std::fabs(x) > vega4d::kPlaneHalfMm || std::fabs(y) > vega4d::kPlaneHalfMm) return false;
+    }
+    return true;
+  };
+  for (std::uint64_t i = 0; i < nCand; ++i) {
+    if (!t.nextCandidate(s)) continue;
+    ++kept;
+    CHECK_NEAR(s.z_mm, vega4d::kSourceZMm, 1e-9);
+    CHECK(std::fabs(s.x_mm) <= vega4d::kSourceHalfMm + 1e-9);
+    CHECK(std::fabs(s.y_mm) <= vega4d::kSourceHalfMm + 1e-9);
+    CHECK(s.uz < 0.0);
+    const double tx = s.ux / (-s.uz), ty = s.uy / (-s.uz);
+    for (double z : {800.0, 600.0, -600.0, -800.0}) {
+      CHECK(std::fabs(s.x_mm + tx * (s.z_mm - z)) <= h + 1e-6);
+      CHECK(std::fabs(s.y_mm + ty * (s.z_mm - z)) <= h + 1e-6);
+    }
+    sumTheta += s.theta_rad;
+    sumLogE += std::log(s.e_gev);
+    plus += (s.pdg == -13);
+    sixT += sixPlane(s);
+  }
+  CHECK(t.candidatesDrawn() == nCand);
+  CHECK(t.candidatesKept() == kept);
+  CHECK(MuonSampler::countKept(GeneratorMode::kGaisserTargeted, 4242ULL, nCand) == kept);
+  CHECK(MuonSampler::countKept(GeneratorMode::kGaisserTargeted, 4243ULL, nCand) != kept);
+  const double fKept = static_cast<double>(kept) / nCand;
+  CHECK_NEAR(fKept, 0.2387, 0.004);                    // numpy reference 0.23869
+  CHECK_NEAR(static_cast<double>(plus) / kept, 1.27 / 2.27, 0.006);
+  // sample() returns exactly the kept candidates of the same stream
+  MuonSampler a(GeneratorMode::kGaisserTargeted, 4242ULL), b(GeneratorMode::kGaisserTargeted, 4242ULL);
+  MuonState sb;
+  for (int i = 0; i < 2000; ++i) {
+    const MuonState sa = a.sample();
+    while (!b.nextCandidate(sb)) {}
+    CHECK(sa.x_mm == sb.x_mm && sa.y_mm == sb.y_mm && sa.e_gev == sb.e_gev && sa.ux == sb.ux && sa.pdg == sb.pdg);
+  }
+  CHECK(a.candidatesDrawn() == b.candidatesDrawn() && a.candidatesKept() == 2000);
+
+  // --- equivalence with gaisser_plane, per unit livetime -----------------------
+  // gaisser_plane primaries whose line crosses both enlarged footprints, per
+  // candidate and per cm^2 of source plane, against the targeted kept rate.
+  const std::uint64_t nPlane = 1200000;
+  MuonSampler p(GeneratorMode::kGaisserPlane, 99ULL);
+  std::uint64_t cond = 0, sixP = 0;
+  double sumThetaP = 0.0, sumLogEP = 0.0;
+  for (std::uint64_t i = 0; i < nPlane; ++i) {
+    const MuonState m = p.sample();
+    const double tx = m.ux / (-m.uz), ty = m.uy / (-m.uz);
+    const double xt = m.x_mm + tx * 1700.0, yt = m.y_mm + ty * 1700.0;
+    const double xl = m.x_mm + tx * 3300.0, yl = m.y_mm + ty * 3300.0;
+    if (std::fabs(xt) <= h && std::fabs(yt) <= h && std::fabs(xl) <= h && std::fabs(yl) <= h) {
+      ++cond;
+      sumThetaP += m.theta_rad;
+      sumLogEP += std::log(m.e_gev);
+    }
+    sixP += sixPlane(m);
+  }
+  // kept per unit (livetime x flux): count / candidates x area
+  const double rateT = static_cast<double>(kept) / nCand * 36100.0;
+  const double rateP = static_cast<double>(cond) / nPlane * 57600.0;
+  const double errT = std::sqrt(static_cast<double>(kept)) / nCand * 36100.0;
+  const double errP = std::sqrt(static_cast<double>(cond)) / nPlane * 57600.0;
+  CHECK(std::fabs(rateT - rateP) < 4.0 * std::sqrt(errT * errT + errP * errP));
+  const double sixRateT = static_cast<double>(sixT) / nCand * 36100.0;
+  const double sixRateP = static_cast<double>(sixP) / nPlane * 57600.0;
+  const double sixErr = std::sqrt(static_cast<double>(sixT) / nCand / nCand * 36100.0 * 36100.0 +
+                                  static_cast<double>(sixP) / nPlane / nPlane * 57600.0 * 57600.0);
+  CHECK(std::fabs(sixRateT - sixRateP) < 4.0 * sixErr);
+  CHECK_NEAR(sumTheta / kept, sumThetaP / cond, 0.004);       // rad; sd/sqrt(n) ~ 0.0007
+  CHECK_NEAR(sumLogE / kept, sumLogEP / cond, 0.02);          // sd/sqrt(n) ~ 0.004
+
+  // --- open mode: more kept, start point on the line inside the world ----------
+  MuonSampler o(GeneratorMode::kGaisserTargetedOpen, 4242ULL);
+  std::uint64_t keptO = 0, lowered = 0;
+  for (std::uint64_t i = 0; i < nCand; ++i) {
+    if (!o.nextCandidate(s)) continue;
+    ++keptO;
+    CHECK(s.z_mm <= vega4d::kSourceZMm + 1e-9 && s.z_mm >= 800.0);
+    CHECK(std::fabs(s.x_mm) <= MuonSampler::kOpenStartHalfMm + 1e-6);
+    CHECK(std::fabs(s.y_mm) <= MuonSampler::kOpenStartHalfMm + 1e-6);
+    const double tx = s.ux / (-s.uz), ty = s.uy / (-s.uz);
+    CHECK(std::fabs(s.x_mm + tx * (s.z_mm - 800.0)) <= h + 1e-6);
+    CHECK(std::fabs(s.y_mm + ty * (s.z_mm + 800.0)) <= h + 1e-6);
+    lowered += (s.z_mm < vega4d::kSourceZMm - 1e-6);
+  }
+  CHECK_NEAR(static_cast<double>(keptO) / nCand, 0.4054, 0.005);   // numpy reference 0.40542
+  CHECK(lowered > 0 && lowered < keptO);
+  std::cout << "[targeted] kept " << fKept << " of candidates (open " << static_cast<double>(keptO) / nCand
+            << "); kept rate targeted/plane " << rateT / rateP << " +- "
+            << std::sqrt(errT * errT + errP * errP) / rateP << "; six-plane rate ratio "
+            << sixRateT / sixRateP << " +- " << sixErr / sixRateP << " OK\n";
+}
+
 int main() {
   testWindowFlux();
   testSceneParsingAndValidation();
@@ -399,6 +526,7 @@ int main() {
   testSamplerStatistics();
   testDeterminism();
   testMonoMode();
+  testTargetedGenerator();
   std::cout << "ALL TESTS PASSED (" << g_checks << " checks)\n";
   return 0;
 }

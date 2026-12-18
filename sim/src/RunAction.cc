@@ -85,6 +85,10 @@ double RunAction::thrownPerDay() {
   // flux at a site over this parameterisation — is a separate factor, 1.0.
   const double areaCm2 =
       (2.0 * kSourceHalfMm / 10.0) * (2.0 * kSourceHalfMm / 10.0);
+  return thrownPerDay(areaCm2);
+}
+
+double RunAction::thrownPerDay(double areaCm2) {
   return areaCm2 * MuonSampler::windowFluxPerCm2Min() * kSiteNormalisation * 1440.0;
 }
 
@@ -144,8 +148,13 @@ void RunAction::writeMeta(long long nPrimaries) const {
                 ("cannot open meta file '" + metaPath_ + "'").c_str());
     return;
   }
+  // Livetime is booked from the candidates DRAWN over the generation area
+  // (contract §5). Untargeted: every primary is a candidate.
+  const long long nCandidates =
+      settings_.nCandidates >= 0 ? settings_.nCandidates : nPrimaries;
+  const double perDay = thrownPerDay(settings_.generationAreaCm2);
   std::ostringstream days;
-  days << std::setprecision(12) << equivalentLivetimeDays(nPrimaries);
+  days << std::setprecision(12) << static_cast<double>(nCandidates) / perDay;
   std::ostringstream byPdg;
   bool first = true;
   for (const auto& kv : secondariesByPdg_) {
@@ -154,9 +163,11 @@ void RunAction::writeMeta(long long nPrimaries) const {
   }
   std::ostringstream fluxStr, thrownStr;
   fluxStr << std::setprecision(12) << MuonSampler::windowFluxPerCm2Min();
-  thrownStr << std::setprecision(12) << thrownPerDay();
+  thrownStr << std::setprecision(12) << perDay;
   out << "{\n"
       << "  \"n_primaries\": " << nPrimaries << ",\n"
+      << "  \"n_candidates\": " << nCandidates << ",\n"
+      << "  \"generation_area_cm2\": " << settings_.generationAreaCm2 << ",\n"
       << "  \"seed\": " << seed_ << ",\n"
       << "  \"engine\": \"geant4\",\n"
       << "  \"generator\": \"" << jsonEscape(generatorName_) << "\",\n"
@@ -177,7 +188,8 @@ void RunAction::writeMeta(long long nPrimaries) const {
       << "  \"n_steps_primary\": " << nStepsPrimary_ << ",\n"
       << "  \"n_steps_all\": " << nStepsAll_ << ",\n"
       << "  \"secondaries_created_by_pdg\": {" << byPdg.str() << "},\n"
-      << "  \"schema_version\": \"" << kSchemaVersion << "\"\n"
+      << "  \"schema_version\": \""
+      << (settings_.targeted ? kSchemaVersionTargeted : kSchemaVersion) << "\"\n"
       << "}\n";
 }
 
@@ -191,7 +203,10 @@ void RunAction::EndOfRunAction(const G4Run* run) {
   writeMeta(nPrimaries);
   G4cout << "vega4d_sim: run finished — " << nPrimaries << " primaries, "
          << nRows_ << " hit rows, equivalent livetime "
-         << equivalentLivetimeDays(nPrimaries) << " days\n"
+         << static_cast<double>(settings_.nCandidates >= 0 ? settings_.nCandidates
+                                                             : nPrimaries) /
+                thrownPerDay(settings_.generationAreaCm2)
+         << " days\n"
          << "vega4d_sim: meta written to " << metaPath_ << G4endl;
 }
 

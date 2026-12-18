@@ -33,9 +33,17 @@ constexpr int kEnvScanNC = 128;
 GeneratorMode generatorModeFromString(const std::string& name) {
   if (name == "gaisser_plane") return GeneratorMode::kGaisserPlane;
   if (name == "mono4gev_vertical") return GeneratorMode::kMono4GeVVertical;
+  if (name == "gaisser_targeted") return GeneratorMode::kGaisserTargeted;
+  if (name == "gaisser_targeted_open") return GeneratorMode::kGaisserTargetedOpen;
   throw std::runtime_error(
       "unknown generator '" + name +
-      "' (expected 'gaisser_plane' or 'mono4gev_vertical')");
+      "' (expected 'gaisser_plane', 'gaisser_targeted', "
+      "'gaisser_targeted_open' or 'mono4gev_vertical')");
+}
+
+bool isTargeted(GeneratorMode mode) {
+  return mode == GeneratorMode::kGaisserTargeted ||
+         mode == GeneratorMode::kGaisserTargetedOpen;
 }
 
 std::string generatorModeName(GeneratorMode mode) {
@@ -44,6 +52,10 @@ std::string generatorModeName(GeneratorMode mode) {
       return "gaisser_plane";
     case GeneratorMode::kMono4GeVVertical:
       return "mono4gev_vertical";
+    case GeneratorMode::kGaisserTargeted:
+      return "gaisser_targeted";
+    case GeneratorMode::kGaisserTargetedOpen:
+      return "gaisser_targeted_open";
   }
   return "unknown";  // unreachable
 }
@@ -112,10 +124,7 @@ double MuonSampler::u01() {
   return static_cast<double>(rng_() >> 11) * 0x1.0p-53;
 }
 
-MuonState MuonSampler::sample() {
-  MuonState s;
-  s.z_mm = kSourceZMm;
-
+void MuonSampler::drawKinematics(MuonState& s) {
   double cosTheta = 1.0;
   if (mode_ == GeneratorMode::kMono4GeVVertical) {
     s.e_gev = kMonoEkinGeV + kMuonMassGeV;  // total = kinetic + mass
@@ -155,11 +164,83 @@ MuonState MuonSampler::sample() {
   // Charge: N(mu+)/N(mu-) = 1.27  =>  P(mu+) = 1.27/2.27. PDG codes: mu- = 13,
   // mu+ = -13.
   s.pdg = (u01() < kChargeRatio / (1.0 + kChargeRatio)) ? -13 : 13;
+}
 
-  // Start position uniform on the source plane.
-  s.x_mm = (2.0 * u01() - 1.0) * kSourceHalfMm;
-  s.y_mm = (2.0 * u01() - 1.0) * kSourceHalfMm;
-  return s;
+double MuonSampler::generationAreaCm2(GeneratorMode mode) {
+  const double half = isTargeted(mode) ? kPlaneHalfMm + kTargetMarginMm
+                                       : kSourceHalfMm;
+  return (2.0 * half / 10.0) * (2.0 * half / 10.0);
+}
+
+bool MuonSampler::crossesLowerStation(double xTop, double yTop, double ux,
+                                      double uy, double uz) {
+  // Lowest plane; the enlarged footprints are convex, so a straight line
+  // inside at the top plane and at the lowest plane is inside at every plane.
+  const double h = kPlaneHalfMm + kTargetMarginMm;
+  const double dz = kPlanesZMm[0] - kPlanesZMm[kNPlanes - 1];  // 1600 mm down
+  const double x = xTop + ux / (-uz) * dz;
+  const double y = yTop + uy / (-uz) * dz;
+  return std::fabs(x) <= h && std::fabs(y) <= h;
+}
+
+bool MuonSampler::comesThroughSourcePlane(double xTop, double yTop, double ux,
+                                          double uy, double uz) {
+  const double dz = kSourceZMm - kPlanesZMm[0];  // 1700 mm up
+  const double x = xTop - ux / (-uz) * dz;
+  const double y = yTop - uy / (-uz) * dz;
+  return std::fabs(x) <= kSourceHalfMm && std::fabs(y) <= kSourceHalfMm;
+}
+
+bool MuonSampler::nextCandidate(MuonState& s) {
+  s = MuonState();
+  ++nDrawn_;
+  drawKinematics(s);
+  if (!isTargeted(mode_)) {
+    // Start position uniform on the source plane.
+    s.z_mm = kSourceZMm;
+    s.x_mm = (2.0 * u01() - 1.0) * kSourceHalfMm;
+    s.y_mm = (2.0 * u01() - 1.0) * kSourceHalfMm;
+    ++nKept_;
+    return true;
+  }
+  // Crossing point uniform on the enlarged top-plane footprint.
+  const double h = kPlaneHalfMm + kTargetMarginMm;
+  const double xTop = (2.0 * u01() - 1.0) * h;
+  const double yTop = (2.0 * u01() - 1.0) * h;
+  if (!crossesLowerStation(xTop, yTop, s.ux, s.uy, s.uz)) return false;
+  const bool viaSource = comesThroughSourcePlane(xTop, yTop, s.ux, s.uy, s.uz);
+  if (mode_ == GeneratorMode::kGaisserTargeted && !viaSource) return false;
+  // Start point: back along the line (direction -u), up to the source plane
+  // height; in the open mode no further than the lateral start limit.
+  double lambda = (kSourceZMm - kPlanesZMm[0]) / (-s.uz);
+  if (mode_ == GeneratorMode::kGaisserTargetedOpen && !viaSource) {
+    const double lim = kOpenStartHalfMm;
+    if (s.ux < 0.0) lambda = std::min(lambda, (lim - xTop) / (-s.ux));
+    if (s.ux > 0.0) lambda = std::min(lambda, (-lim - xTop) / (-s.ux));
+    if (s.uy < 0.0) lambda = std::min(lambda, (lim - yTop) / (-s.uy));
+    if (s.uy > 0.0) lambda = std::min(lambda, (-lim - yTop) / (-s.uy));
+  }
+  s.x_mm = xTop - lambda * s.ux;
+  s.y_mm = yTop - lambda * s.uy;
+  s.z_mm = kPlanesZMm[0] - lambda * s.uz;
+  ++nKept_;
+  return true;
+}
+
+MuonState MuonSampler::sample() {
+  MuonState s;
+  for (long attempt = 0; attempt < 1000000000L; ++attempt) {
+    if (nextCandidate(s)) return s;
+  }
+  throw std::logic_error("MuonSampler: no candidate kept in 1e9 draws");
+}
+
+std::uint64_t MuonSampler::countKept(GeneratorMode mode, std::uint64_t seed,
+                                     std::uint64_t nCandidates) {
+  MuonSampler sampler(mode, seed);
+  MuonState s;
+  for (std::uint64_t i = 0; i < nCandidates; ++i) sampler.nextCandidate(s);
+  return sampler.candidatesKept();
 }
 
 }  // namespace vega4d

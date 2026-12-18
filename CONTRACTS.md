@@ -93,8 +93,10 @@ Onset times come from the kinetics, not from a voxel threshold. Each trajectory 
 `generator.type`:
 - `gaisser_plane` (default, both engines): energy from the Gaisser 1990 sea-level parameterization with the Guan et al. 2015 low-energy modification, E ∈ [0.2, 500] GeV; zenith from the cosθ-weighted flux, θ ∈ [0°, 70°]; azimuth uniform; charge ratio μ⁺/μ⁻ = 1.27; position uniform on the source plane; direction downward.
 - `mono4gev_vertical`: paper-1 compatibility mode.
+- `gaisser_targeted` (Geant4 only, sidecar schema **0.2.0**, added 2026-12-18; fast-engine twin not written): the same spectrum, zenith law, azimuth and charge ratio. **Candidates** are drawn with their crossing point uniform on the top tracking plane's footprint enlarged by 150 mm per side (z = +800 mm, |x|,|y| ≤ 950 mm, 36,100 cm²). A candidate is **kept** and tracked only if its straight line (a) crosses the lower station's footprint enlarged by the same 150 mm (|x|,|y| ≤ 950 mm at z = −800 mm, hence at every plane) and (b) comes through the source plane (|x|,|y| ≤ 1200 mm at z = +2500 mm). A kept primary starts at its source-plane point, so the kept primaries are exactly the `gaisser_plane` primaries that cross both enlarged footprints. `--nmuons` / `muons_per_window` count **candidates drawn**; the engine counts the kept ones with the same seeded sampler before the run and tracks those. Livetime is booked from the candidates drawn over the enlarged area (`equivalent_livetime_days = n_candidates / thrown_per_day`, `thrown_per_day` = flux × 36,100 cm² × 1440 = 3.99 × 10⁷), never from the number kept: no acceptance factor is estimated. What the selection leaves out: primaries that reach only the upper station, and primaries that scatter by more than 150 mm sideways between the stations.
+- `gaisser_targeted_open` (Geant4 only, schema 0.2.0): as `gaisser_targeted` without condition (b) — the open sky above the top plane. The 2.4 m source plane of `gaisser_plane` cuts off 32 % of the straight lines that cross all six planes (the steep ones); this mode keeps them, starting each primary on its line at z = +2500 mm or lower where the line would leave |x|,|y| ≤ 1400 mm. Not used for any dataset; it exists to measure what the source plane removes.
 
-These two are the only generators. `gaisser_plane` is the only cosmic generator in either engine; a targeted variant (`gaisser_targeted`, execution plan WP1.2) is not started and is reserved for schema 0.2.0.
+`gaisser_plane` is the only cosmic generator in the fast engine.
 
 Livetime bookkeeping (changed 2026-12-15): run metadata records `n_primaries`, `flux_window_per_cm2_min`, `thrown_per_day`, `site_normalisation` and `equivalent_livetime_days = n_primaries / thrown_per_day`. `flux_window_per_cm2_min` is the integral of the generated spectrum over the generated window through a horizontal surface, ∫dΩ cosθ ∫Φ dE = **0.7683 muon·cm⁻²·min⁻¹** for E ∈ [0.2, 500] GeV, θ ≤ 70° (`physics/flux.py`, twin in `MuonSampler::windowFluxPerCm2Min`), so the 2.4 m × 2.4 m source plane throws **6.37 × 10⁷ primaries per day**. Sidecars written before this date used the round number 1 muon·cm⁻²·min⁻¹ (8.29 × 10⁷ per day) and understate livetime by 23 %. `site_normalisation` (default 1.0) is the ratio of the true flux at a site to this parameterisation: a systematic, fixed by a baseline rate measurement, never folded into the generator.
 
@@ -109,6 +111,7 @@ event_id,plane_id,track_id,parent_id,pdg,is_primary,x_mm,y_mm,z_mm,px_MeV,py_MeV
 - `is_primary`=1 iff the primary muon (Geant4 track_id 1; fastsim: one primary per event, synthetic secondaries track_id > 1).
 - Fastsim secondaries carry `pdg` ∈ {11, −11, 22} with approximate kinematics; identical column shape.
 - The file is **truth, not detector response**: every particle that reaches a plane is written with `pdg` and `ekin_MeV`, including photons, neutrons and (Geant4) neutrinos from muon decay. Neither engine applies a detection threshold or kills a track; what counts as detected is the §8 detector response rule.
+- Sidecar schema 0.2.0 (targeted generators) adds meaning, not columns: `n_primaries` is the number of primaries **tracked** (candidates kept), `n_candidates` the number drawn, `generation_area_cm2` the area the candidates' flux is booked against, and `equivalent_livetime_days = n_candidates / thrown_per_day`. Untargeted Geant4 sidecars written from 2026-12-18 carry `n_candidates = n_primaries` and `generation_area_cm2 = 57600` and stay at 0.1.0. Anything that needs exposure must read `equivalent_livetime_days` (h5: `window/livetime_days`), never `n_primaries / thrown_per_day`. The hits file itself is unchanged; `event_id` numbers the tracked primaries.
 - Sidecar `hits_{scene_id}_w{window:03d}.meta.json`: `{"n_primaries": int, "seed": int, "engine": "geant4|fastsim", "generator": str, "equivalent_livetime_days": float, "flux_window_per_cm2_min": float, "thrown_per_day": float, "site_normalisation": float, "schema_version": "0.1.0"}`.
 
 ## 7. Degradation kinetics (defaults in `configs/degradation.yaml`; cite in docstrings)
@@ -189,6 +192,11 @@ prints the plan and the disk estimate; `--probe [S]` runs the first N windows fo
   overrides, `relative_speed` (ETA only).
 - **Window identity** = (physics tag, scene_id, window); tag = `g4_cut{c}_em{o}` or `fastsim`. Blocks
   that ask for the same window share one simulation.
+- **Targeted generator** (2026-12-18): `generator.type: gaisser_targeted` (or a block's
+  `geant4: {generator: ...}`) passes `--generator` to the Geant4 binary; `muons_per_window` then
+  counts candidates drawn, the tag gets the suffix `_tgt` (`_tgtopen`), and the h5 carries
+  `window/n_candidates` beside `window/n_primaries` (tracked) and the attr `generation_area_cm2`.
+  The fast engine refuses a targeted generator.
 - **Seeds**: Geant4 window seed = `SeedSequence([campaign_seed, crc32(scene_id), window])`, first
   word, 31 bits. The scene id carries trajectory and state. The fast engine keeps its own stream
   `default_rng([campaign_seed, crc32(scene_id), window])` (windows over 250,000 primaries: one

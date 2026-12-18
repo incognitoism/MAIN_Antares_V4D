@@ -13,6 +13,9 @@
 namespace vega4d {
 
 inline constexpr const char* kSchemaVersion = "0.1.0";
+// Sidecar schema of runs made with a targeted generator (CONTRACTS.md §5/§6:
+// n_candidates, generation_area_cm2, livetime booked from candidates drawn).
+inline constexpr const char* kSchemaVersionTargeted = "0.2.0";
 
 // --- Concrete block ---------------------------------------------------------
 inline constexpr double kBlockHalfMm = 500.0;  // 1 m^3 block, x,y,z in [-500, 500]
