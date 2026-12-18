@@ -420,3 +420,35 @@ The 8-job row is the 10-minute probe; the others are 75-second runs. One job alo
 - T_eff is the mass-weighted mean temperature from NCEP-NCAR Reanalysis 1 above Nagoya (sd 5.7 K).
 - The temperature term explains the season (annual amplitude 1.93 % → 0.25 %) and removes part of the fast residual (faster than 7 days: 0.38 % → 0.27 %), but the slow part stays: 0.73 % daily, correlation time about 9 days, hourly residual 0.78 % against 0.06 % Poisson.
 - The drift block is AR(1) on the daily residual: φ 0.868, stationary sd 0.852 % (variance 0.725 %²), innovation sd 0.423 % without temperature; φ 0.899, sd 0.732 %, innovation 0.321 % with it. AR(1) is an approximation: the measured autocorrelation falls faster than φ^k out to 10 days (0.22 against 0.34) and then sits near 0.25 at 20–27 days.
+
+## Addendum, 18 Dec 2026: Phase A complete, targeted generator closed
+
+**Phase A** finished: 818 of 818 windows, 57.3 h, 8.18e9 primaries, no failed window and no geometry warning.
+
+- Verified: 6 gold files [12, 8, 49, 20, 20, 20] and the two deep pairs [2, 64, 49, 20, 20, 20] (states 3 and 4 of traj_0002 and traj_0006); labels, S × K exposure rows and attributes complete; windows 0–7 of the deep pairs bit-identical to the gold files. Six-plane fraction 0.0937–0.0939 on every trajectory.
+- Backup: `data_full/backups/phaseA_2026-12-18.tar.zst`, 13.63 GB, with SHA256SUMS.
+- Tests after the run: pytest 317 passed, C++ all passed.
+- A1 summary: `data_full/phaseA/summary/summary.csv` (and `.md`). Charged secondary tracks on the lower planes per 1e4 thrown: cage 197.9 (cut 0.7 mm: 195.1, cut 0.05 mm: 198.0, EM option 4: 192.7), concrete 200.1, wet 199.6, honeycomb 201.1, rust 181.1, steel 153.3. Absorbed fraction 0.92 % concrete, 0.99 % cage, 1.34 % rust, 2.58 % steel.
+- Reviewer pack: `data_full/reviewer_pack/phaseA_reviewer_pack.zip`, 11.7 MB.
+- Two gaps found while packing: the feature tensors hold the mean scattering angle per voxel, not mean θ² (the pack adds θ² for the deep pairs from the 1 % kept hits); and the corrosion and crack trajectories of the gold slice (traj_0001, traj_0003) have zero voxels in `change` and `change_since_t0` in all 12 states.
+
+**Targeted generator (WP1.2, sidecar schema 0.2.0)**, `gaisser_targeted`, Geant4 only: candidates on the top plane's footprint + 150 mm, kept if the line crosses the lower station's footprint + 150 mm and comes through the source plane; `--nmuons` counts candidates; livetime booked from candidates over 36,100 cm². 23.9 % of candidates are tracked.
+
+Closure on traj_0001_t00: targeted 4.192e7 candidates (10,011,812 tracked, 1.050 days) against a fresh untargeted run of 2e7 (0.314 days) and Phase A's 8e7 (1.255 days).
+
+| Check | Result |
+| --- | --- |
+| Six-plane per day | targeted 5,978,733 ± 2,387; untargeted 5,985,272 ± 4,367 |
+| Per-column counts per unit livetime, against Phase A | χ² 374.0 / 399 (p = 0.81); rate ratio 0.9999 ± 0.0007 |
+| The same against the fresh untargeted run | χ² 386.1 / 399 (p = 0.67); rate ratio 0.9991 ± 0.0011 |
+| Per-voxel counts against Phase A | χ² 8169.6 / 7999 (p = 0.09) |
+| θ² by momentum, 7 bins from 0.2 to 500 GeV/c | median and mean pulls all within ±1.5 |
+| Secondary tracks per six-plane crossing, lower planes | charged ratio 1.0011 ± 0.0020; photons 1.0012 ± 0.0011 |
+| The same, upper planes | charged 0.9999 ± 0.0031; photons 1.0099 ± 0.0031 |
+| Livetime per core-second, 8 jobs | 2.20× the untargeted generator |
+
+- Two small differences: the share of six-plane muons below 0.5 GeV/c at plane 2 is 1.3 % lower in the targeted run (3.3 σ; 0.06 % of all six-plane muons), which is what the 150 mm margin is expected to lose; upper-plane photons are 1 % higher (3 σ on a Poisson error that is a lower bound).
+- The speed-up is 2.2×, not the 3× assumed on 15 Dec: tier B in Geant4 is about 3,200 core-hours targeted against 7,100 untargeted.
+- **Finding:** the 2.4 m source plane at z = +2500 mm cuts off 32 % of the straight lines that cross all six planes (steep tracks whose origin lies outside the plane). Phase A and the targeted generator both carry this cut, so their six-plane rate per day is about 0.68 of what an open sky gives. `gaisser_targeted_open` drops the cut; it is built and unit-tested but used for nothing. Decision open: whether tier B uses it.
+- The fast-engine closure run (`campaign_gold_fastsim_closure.yaml`, 1e6 per window, one job) was started on 18 Dec and writes to `data_full/gold_fastsim_closure`.
+- Not done: the Antares-Bench first slice (`docs/ANTARES_BENCH_DESIGN.md` is not in the repo) and the push (the repo has no remote).
